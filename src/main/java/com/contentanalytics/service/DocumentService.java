@@ -21,9 +21,13 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -194,6 +198,10 @@ public class DocumentService {
             "createdAt", "updatedAt", "fileName", "fileSize", "wordCount", "status", "sentiment"
     );
 
+    private static final int DEFAULT_HISTORY_PAGE_SIZE = 12;
+    private static final int MAX_HISTORY_PAGE_SIZE = 50;
+    private static final char CURSOR_SEPARATOR = '|';
+
     /**
      * Search & filter documents
      */
@@ -252,6 +260,53 @@ public class DocumentService {
                 .isLast(page.isLast())
                 .hasNext(page.hasNext())
                 .hasPrevious(page.hasPrevious())
+                .build();
+    }
+
+    /**
+     * Cursor-paginated history for the Documents page. Unlike offset pagination, a newly
+     * uploaded document cannot shift the window and duplicate or skip older rows.
+     */
+    @Transactional(readOnly = true)
+    public CursorPageResponseDto<DocumentListItemDto> listDocumentHistory(
+            UUID userId, DocumentHistoryRequestDto request) {
+
+        int pageSize = request.getLimit() == null
+                ? DEFAULT_HISTORY_PAGE_SIZE
+                : Math.max(1, Math.min(request.getLimit(), MAX_HISTORY_PAGE_SIZE));
+
+        HistoryCursor cursor = decodeCursor(request.getCursor());
+        String statusValue = trimToNull(request.getStatus());
+        DocumentStatus status = statusValue == null ? null : parseStatus(statusValue);
+
+        // Fetch one extra row so hasMore is known without a COUNT query on every page.
+        List<Document> documents = documentRepository.findHistory(
+                userId,
+                trimToNull(request.getFileName()),
+                status,
+                trimToNull(request.getSentiment()),
+                trimToNull(request.getTopic()),
+                request.getStartDate(),
+                request.getEndDate(),
+                cursor.createdAt(),
+                cursor.id(),
+                PageRequest.of(0, pageSize + 1));
+
+        boolean hasMore = documents.size() > pageSize;
+        List<Document> page = hasMore ? documents.subList(0, pageSize) : documents;
+        List<DocumentListItemDto> content = page.stream()
+                .map(this::mapToListItemDto)
+                .collect(Collectors.toList());
+
+        String nextCursor = hasMore && !page.isEmpty()
+                ? encodeCursor(page.get(page.size() - 1))
+                : null;
+
+        return CursorPageResponseDto.<DocumentListItemDto>builder()
+                .content(content)
+                .pageSize(pageSize)
+                .hasMore(hasMore)
+                .nextCursor(nextCursor)
                 .build();
     }
 
@@ -587,6 +642,47 @@ public class DocumentService {
         } else {
             publish.run();
         }
+    }
+
+    private record HistoryCursor(LocalDateTime createdAt, UUID id) {
+        private static HistoryCursor firstPage() {
+            return new HistoryCursor(null, null);
+        }
+    }
+
+    private String encodeCursor(Document document) {
+        String raw = document.getCreatedAt().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+                + CURSOR_SEPARATOR + document.getId();
+        return Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private HistoryCursor decodeCursor(String cursor) {
+        String value = trimToNull(cursor);
+        if (value == null) {
+            return HistoryCursor.firstPage();
+        }
+
+        try {
+            String decoded = new String(Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8);
+            String[] parts = decoded.split("\\|", -1);
+            if (parts.length != 2) {
+                throw new IllegalArgumentException("Cursor must contain a timestamp and an id");
+            }
+            return new HistoryCursor(
+                    LocalDateTime.parse(parts[0], DateTimeFormatter.ISO_LOCAL_DATE_TIME),
+                    UUID.fromString(parts[1]));
+        } catch (RuntimeException exception) {
+            throw new IllegalArgumentException("Invalid document history cursor", exception);
+        }
+    }
+
+    private String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     /**

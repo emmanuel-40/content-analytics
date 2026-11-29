@@ -13,7 +13,8 @@ import java.util.UUID;
         @Index(name = "idx_documents_user_id", columnList = "user_id"),
         @Index(name = "idx_documents_status", columnList = "status"),
         @Index(name = "idx_documents_created_at", columnList = "created_at"),
-        @Index(name = "idx_documents_file_name", columnList = "file_name")
+        @Index(name = "idx_documents_file_name", columnList = "file_name"),
+        @Index(name = "idx_documents_user_created_id", columnList = "user_id, created_at, id")
 })
 @Data
 @NoArgsConstructor

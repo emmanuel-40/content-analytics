@@ -54,6 +54,40 @@ public interface DocumentRepository extends JpaRepository<Document, UUID> {
     );
 
     /**
+     * Keyset pagination for the document history feed. Filters are combined (unlike the
+     * legacy first-match search) and the cursor uses createdAt + id so rows sharing a
+     * timestamp can never be skipped or duplicated between pages.
+     *
+     * Callers request pageSize + 1 rows to determine hasMore without a count query.
+     */
+    @Query("""
+            SELECT d FROM Document d
+             WHERE d.user.id = :userId
+               AND (:fileName IS NULL OR LOWER(d.fileName) LIKE LOWER(CONCAT('%', :fileName, '%')))
+               AND (:status IS NULL OR d.status = :status)
+               AND (:sentiment IS NULL OR d.sentiment = :sentiment)
+               AND (:topic IS NULL OR LOWER(d.keyTopics) LIKE LOWER(CONCAT('%', :topic, '%')))
+               AND (:startDate IS NULL OR d.createdAt >= :startDate)
+               AND (:endDate IS NULL OR d.createdAt <= :endDate)
+               AND (:cursorCreatedAt IS NULL
+                    OR d.createdAt < :cursorCreatedAt
+                    OR (d.createdAt = :cursorCreatedAt AND d.id < :cursorId))
+             ORDER BY d.createdAt DESC, d.id DESC
+            """)
+    List<Document> findHistory(
+            @Param("userId") UUID userId,
+            @Param("fileName") String fileName,
+            @Param("status") DocumentStatus status,
+            @Param("sentiment") String sentiment,
+            @Param("topic") String topic,
+            @Param("startDate") LocalDateTime startDate,
+            @Param("endDate") LocalDateTime endDate,
+            @Param("cursorCreatedAt") LocalDateTime cursorCreatedAt,
+            @Param("cursorId") UUID cursorId,
+            Pageable pageable
+    );
+
+    /**
      * Find documents currently being processed
      */
     Page<Document> findByStatus(DocumentStatus status, Pageable pageable);

@@ -155,6 +155,32 @@ public class DocumentController {
     }
 
     /**
+     * POST /api/documents/history
+     * Cursor-paginated document history for the Documents page.
+     *
+     * Request body: DocumentHistoryRequestDto
+     * {
+     * "fileName": "report",
+     * "status": "COMPLETED",
+     * "cursor": "<opaque cursor from the previous page>",
+     * "limit": 12
+     * }
+     *
+     * Response: CursorPageResponseDto with content, nextCursor, hasMore and pageSize.
+     */
+    @PostMapping("/history")
+    public ResponseEntity<CursorPageResponseDto<DocumentListItemDto>> documentHistory(
+            @Valid @RequestBody DocumentHistoryRequestDto request) {
+
+        UUID userId = getCurrentUserId();
+        CursorPageResponseDto<DocumentListItemDto> response =
+                documentService.listDocumentHistory(userId, request);
+
+        log.debug("History returned {} documents for user: {}", response.getContent().size(), userId);
+        return ResponseEntity.ok(response);
+    }
+
+    /**
      * DELETE /api/documents/{documentId}
      * Delete a document (removes from storage and database)
      *

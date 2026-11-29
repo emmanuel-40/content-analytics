@@ -18,6 +18,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 @Component
@@ -39,34 +40,31 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         SecurityContextHolder.clearContext();
 
         try {
-            // Extract token from Authorization header (or the accessToken cookie)
-            String token = getJwtFromRequest(request);
+            // A browser normally has both a Bearer token in memory and an HttpOnly
+            // accessToken cookie. After another tab rotates the refresh token, the
+            // in-memory copy can be stale while the cookie is current. Try both in
+            // order so a stale header does not produce a spurious 401.
+            String token = findValidToken(request);
 
-            // A valid signature is not sufficient: the user must still be ACTIVE and
-            // the token version must still match what is in the database. Requests
-            // without a token (public routes) never reach the repository lookup.
-            if (token != null && tokenProvider.validateToken(token) && sessionValidator.isValidSession(token)) {
-                // Only process ACCESS tokens, not refresh tokens
-                if (tokenProvider.isAccessToken(token)) {
-                    String username = tokenProvider.getUsernameFromToken(token);
-                    Claims claims = tokenProvider.getClaimsFromToken(token);
+            if (token != null) {
+                String username = tokenProvider.getUsernameFromToken(token);
+                Claims claims = tokenProvider.getClaimsFromToken(token);
 
-                    // Create authentication object
-                    UsernamePasswordAuthenticationToken authentication =
-                            new UsernamePasswordAuthenticationToken(username, null, new ArrayList<>());
+                // Create authentication object
+                UsernamePasswordAuthenticationToken authentication =
+                        new UsernamePasswordAuthenticationToken(username, null, new ArrayList<>());
 
-                    // Store user info in authentication details
-                    Map<String, Object> details = new HashMap<>();
-                    details.put(USER_ID_ATTRIBUTE, claims.get("userId"));
-                    details.put(EMAIL_ATTRIBUTE, claims.get("email"));
-                    details.put("username", username);
+                // Store user info in authentication details
+                Map<String, Object> details = new HashMap<>();
+                details.put(USER_ID_ATTRIBUTE, claims.get("userId"));
+                details.put(EMAIL_ATTRIBUTE, claims.get("email"));
+                details.put("username", username);
 
-                    authentication.setDetails(details);
+                authentication.setDetails(details);
 
-                    // Set authentication in security context
-                    SecurityContextHolder.getContext().setAuthentication(authentication);
-                    log.debug("Set Spring Security authentication for user: {}", username);
-                }
+                // Set authentication in security context
+                SecurityContextHolder.getContext().setAuthentication(authentication);
+                log.debug("Set Spring Security authentication for user: {}", username);
             }
         } catch (Exception e) {
             log.error("Could not set user authentication in security context", e);
@@ -77,7 +75,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     }
 
     /**
-     * Extract the JWT from the request.
+     * Find the first usable access token on the request.
      *
      * Order of precedence:
      *
@@ -85,24 +83,50 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
      * (curl, mobile apps, service-to-service calls)
      * {@code accessToken} HTTP-only cookie - the primary mechanism for browsers,
      * because it cannot be read by injected JavaScript
-     * */
-    private String getJwtFromRequest(HttpServletRequest request) {
+     *
+     * A header that is present but stale must not shadow a valid cookie. This is
+     * common when two browser tabs share one refresh-token family: one tab rotates
+     * the token while the other still holds the previous in-memory access token.
+     */
+    private String findValidToken(HttpServletRequest request) {
+        for (String token : candidateTokens(request)) {
+            try {
+                // A valid signature is not sufficient: the user must still be ACTIVE
+                // and the token version must still match what is in the database.
+                if (tokenProvider.validateToken(token)
+                        && tokenProvider.isAccessToken(token)
+                        && sessionValidator.isValidSession(token)) {
+                    return token;
+                }
+            } catch (RuntimeException e) {
+                log.debug("Ignoring unusable token candidate", e);
+            }
+        }
+        return null;
+    }
+
+    private List<String> candidateTokens(HttpServletRequest request) {
+        List<String> tokens = new ArrayList<>(2);
         String bearerToken = request.getHeader(HttpHeaders.AUTHORIZATION);
 
         if (bearerToken != null && bearerToken.startsWith("Bearer ")) {
-            return bearerToken.substring(7);
+            String headerToken = bearerToken.substring(7);
+            if (!headerToken.isBlank()) {
+                tokens.add(headerToken);
+            }
         }
 
         if (request.getCookies() != null) {
             for (Cookie cookie : request.getCookies()) {
                 if (ACCESS_TOKEN_COOKIE.equals(cookie.getName()) && cookie.getValue() != null
                         && !cookie.getValue().isBlank()) {
-                    return cookie.getValue();
+                    tokens.add(cookie.getValue());
+                    break;
                 }
             }
         }
 
-        return null;
+        return tokens;
     }
 
 }

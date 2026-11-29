@@ -4,6 +4,7 @@ import com.contentanalytics.entity.User;
 import com.contentanalytics.entity.UserRole;
 import com.contentanalytics.entity.UserStatus;
 import com.contentanalytics.repository.UserRepository;
+import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -119,6 +120,21 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
+    @DisplayName("a stale bearer falls back to a current access-token cookie")
+    void staleBearerFallsBackToCookie() throws Exception {
+        String staleHeader = provider.generateAccessToken(USER_ID, "oliver", "o@example.com", 3);
+        String currentCookie = provider.generateAccessToken(USER_ID, "oliver", "o@example.com", 4);
+        when(userRepository.findById(USER_ID)).thenReturn(Optional.of(user(UserStatus.ACTIVE, 4)));
+
+        filter.doFilter(requestWithBearerAndCookie(staleHeader, currentCookie),
+                new MockHttpServletResponse(), new MockFilterChain());
+
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        assertThat(authentication).isNotNull();
+        assertThat(authentication.getName()).isEqualTo("oliver");
+    }
+
+    @Test
     @DisplayName("requests without a token do not touch the database")
     void anonymousRequestDoesNotQueryUsers() throws Exception {
         filter.doFilter(new MockHttpServletRequest(), new MockHttpServletResponse(), new MockFilterChain());
@@ -130,6 +146,12 @@ class JwtAuthenticationFilterTest {
     private MockHttpServletRequest requestWithBearer(String token) {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + token);
+        return request;
+    }
+
+    private MockHttpServletRequest requestWithBearerAndCookie(String bearer, String cookie) {
+        MockHttpServletRequest request = requestWithBearer(bearer);
+        request.setCookies(new Cookie("accessToken", cookie));
         return request;
     }
 

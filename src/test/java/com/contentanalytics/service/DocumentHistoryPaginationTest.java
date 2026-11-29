@@ -22,8 +22,8 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -61,8 +61,10 @@ class DocumentHistoryPaginationTest {
         Document third = document("third.txt", thirdTime);
 
         when(documentRepository.findHistory(
-                eq(userId), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(),
-                isNull(), isNull(), any(Pageable.class)))
+                eq(userId), eq(false), any(), eq(false), any(),
+                eq(false), any(), eq(false), any(),
+                eq(false), any(), eq(false), any(),
+                eq(false), any(), any(), any(Pageable.class)))
                 .thenReturn(List.of(first, second, third));
 
         CursorPageResponseDto<DocumentListItemDto> pageOne = documentService.listDocumentHistory(
@@ -74,8 +76,10 @@ class DocumentHistoryPaginationTest {
         assertThat(pageOne.getNextCursor()).isNotBlank();
 
         when(documentRepository.findHistory(
-                eq(userId), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(),
-                eq(secondTime), eq(second.getId()), any(Pageable.class)))
+                eq(userId), eq(false), any(), eq(false), any(),
+                eq(false), any(), eq(false), any(),
+                eq(false), any(), eq(false), any(),
+                eq(true), eq(secondTime), eq(second.getId()), any(Pageable.class)))
                 .thenReturn(List.of(third));
 
         CursorPageResponseDto<DocumentListItemDto> pageTwo = documentService.listDocumentHistory(
@@ -91,10 +95,38 @@ class DocumentHistoryPaginationTest {
 
         ArgumentCaptor<Pageable> pageable = ArgumentCaptor.forClass(Pageable.class);
         verify(documentRepository, times(2)).findHistory(
-                eq(userId), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(),
-                any(), any(), pageable.capture());
+                eq(userId), anyBoolean(), any(), anyBoolean(), any(),
+                anyBoolean(), any(), anyBoolean(), any(),
+                anyBoolean(), any(), anyBoolean(), any(),
+                anyBoolean(), any(), any(), pageable.capture());
         assertThat(pageable.getAllValues()).allSatisfy(
                 value -> assertThat(value.getPageSize()).isEqualTo(3));
+    }
+
+    @Test
+    void normalizesTextFiltersForTheHistoryQuery() {
+        Document first = document("Quarterly Report.txt", LocalDateTime.of(2026, 11, 28, 10, 0));
+
+        when(documentRepository.findHistory(
+                eq(userId), eq(true), eq("%quarterly report%"), eq(false), any(),
+                eq(false), any(), eq(true), eq("%billing%"),
+                eq(false), any(), eq(false), any(),
+                eq(false), any(), any(), any(Pageable.class)))
+                .thenReturn(List.of(first));
+
+        CursorPageResponseDto<DocumentListItemDto> page = documentService.listDocumentHistory(
+                userId, DocumentHistoryRequestDto.builder()
+                        .fileName("  Quarterly Report  ")
+                        .topic("Billing")
+                        .build());
+
+        assertThat(page.getContent()).extracting(DocumentListItemDto::getFileName)
+                .containsExactly("Quarterly Report.txt");
+        verify(documentRepository).findHistory(
+                eq(userId), eq(true), eq("%quarterly report%"), eq(false), any(),
+                eq(false), any(), eq(true), eq("%billing%"),
+                eq(false), any(), eq(false), any(),
+                eq(false), any(), any(), any(Pageable.class));
     }
 
     @Test

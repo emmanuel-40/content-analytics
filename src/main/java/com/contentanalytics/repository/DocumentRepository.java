@@ -63,25 +63,32 @@ public interface DocumentRepository extends JpaRepository<Document, UUID> {
     @Query("""
             SELECT d FROM Document d
              WHERE d.user.id = :userId
-               AND (:fileName IS NULL OR LOWER(d.fileName) LIKE LOWER(CONCAT('%', :fileName, '%')))
-               AND (:status IS NULL OR d.status = :status)
-               AND (:sentiment IS NULL OR d.sentiment = :sentiment)
-               AND (:topic IS NULL OR LOWER(d.keyTopics) LIKE LOWER(CONCAT('%', :topic, '%')))
-               AND (:startDate IS NULL OR d.createdAt >= :startDate)
-               AND (:endDate IS NULL OR d.createdAt <= :endDate)
-               AND (:cursorCreatedAt IS NULL
+               AND (:hasFileName = FALSE OR LOWER(d.fileName) LIKE :fileNamePattern)
+               AND (:hasStatus = FALSE OR d.status = :status)
+               AND (:hasSentiment = FALSE OR d.sentiment = :sentiment)
+               AND (:hasTopic = FALSE OR COALESCE(LOWER(d.keyTopics), '') LIKE :topicPattern)
+               AND (:hasStartDate = FALSE OR d.createdAt >= :startDate)
+               AND (:hasEndDate = FALSE OR d.createdAt <= :endDate)
+               AND (:hasCursor = FALSE
                     OR d.createdAt < :cursorCreatedAt
                     OR (d.createdAt = :cursorCreatedAt AND d.id < :cursorId))
              ORDER BY d.createdAt DESC, d.id DESC
             """)
     List<Document> findHistory(
             @Param("userId") UUID userId,
-            @Param("fileName") String fileName,
+            @Param("hasFileName") boolean hasFileName,
+            @Param("fileNamePattern") String fileNamePattern,
+            @Param("hasStatus") boolean hasStatus,
             @Param("status") DocumentStatus status,
+            @Param("hasSentiment") boolean hasSentiment,
             @Param("sentiment") String sentiment,
-            @Param("topic") String topic,
+            @Param("hasTopic") boolean hasTopic,
+            @Param("topicPattern") String topicPattern,
+            @Param("hasStartDate") boolean hasStartDate,
             @Param("startDate") LocalDateTime startDate,
+            @Param("hasEndDate") boolean hasEndDate,
             @Param("endDate") LocalDateTime endDate,
+            @Param("hasCursor") boolean hasCursor,
             @Param("cursorCreatedAt") LocalDateTime cursorCreatedAt,
             @Param("cursorId") UUID cursorId,
             Pageable pageable

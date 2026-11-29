@@ -28,6 +28,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -202,6 +203,13 @@ public class DocumentService {
     private static final int MAX_HISTORY_PAGE_SIZE = 50;
     private static final char CURSOR_SEPARATOR = '|';
 
+    // Non-null bind values used when an optional filter is absent. Postgres cannot infer a
+    // type from a null parameter in predicates such as ":param IS NULL", so the repository
+    // receives a presence flag and a typed sentinel instead.
+    private static final LocalDateTime HISTORY_SENTINEL_START = LocalDateTime.of(1970, 1, 1, 0, 0);
+    private static final LocalDateTime HISTORY_SENTINEL_END = LocalDateTime.of(9999, 12, 31, 23, 59, 59);
+    private static final UUID HISTORY_SENTINEL_ID = new UUID(0L, 0L);
+
     /**
      * Search & filter documents
      */
@@ -278,18 +286,25 @@ public class DocumentService {
         HistoryCursor cursor = decodeCursor(request.getCursor());
         String statusValue = trimToNull(request.getStatus());
         DocumentStatus status = statusValue == null ? null : parseStatus(statusValue);
+        String fileNamePattern = toLowerLikePattern(request.getFileName());
+        String sentiment = trimToNull(request.getSentiment());
+        String topicPattern = toLowerLikePattern(request.getTopic());
+        LocalDateTime startDate = request.getStartDate();
+        LocalDateTime endDate = request.getEndDate();
 
         // Fetch one extra row so hasMore is known without a COUNT query on every page.
+        // Every bind is non-null: presence flags decide which sentinels are ignored.
         List<Document> documents = documentRepository.findHistory(
                 userId,
-                trimToNull(request.getFileName()),
-                status,
-                trimToNull(request.getSentiment()),
-                trimToNull(request.getTopic()),
-                request.getStartDate(),
-                request.getEndDate(),
-                cursor.createdAt(),
-                cursor.id(),
+                fileNamePattern != null, fileNamePattern != null ? fileNamePattern : "%",
+                status != null, status != null ? status : DocumentStatus.UPLOADED,
+                sentiment != null, sentiment != null ? sentiment : "",
+                topicPattern != null, topicPattern != null ? topicPattern : "%",
+                startDate != null, startDate != null ? startDate : HISTORY_SENTINEL_START,
+                endDate != null, endDate != null ? endDate : HISTORY_SENTINEL_END,
+                cursor.createdAt() != null,
+                cursor.createdAt() != null ? cursor.createdAt() : HISTORY_SENTINEL_START,
+                cursor.id() != null ? cursor.id() : HISTORY_SENTINEL_ID,
                 PageRequest.of(0, pageSize + 1));
 
         boolean hasMore = documents.size() > pageSize;
@@ -683,6 +698,17 @@ public class DocumentService {
         }
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /**
+     * Builds the lowercase LIKE pattern used by the history query. Postgres cannot infer a
+     * text type for a null parameter inside LOWER(CONCAT(...)), which made unfiltered history
+     * requests fail with "function lower(bytea) does not exist". Moving the pattern creation
+     * to Java keeps the SQL parameter typed as text (or null) on both H2 and Postgres.
+     */
+    private String toLowerLikePattern(String value) {
+        String trimmed = trimToNull(value);
+        return trimmed == null ? null : "%" + trimmed.toLowerCase(Locale.ROOT) + "%";
     }
 
     /**

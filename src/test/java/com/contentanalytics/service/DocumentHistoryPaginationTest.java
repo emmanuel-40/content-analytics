@@ -39,6 +39,8 @@ class DocumentHistoryPaginationTest {
     private StorageService storageService;
     @Mock
     private JobQueue jobQueue;
+    @Mock
+    private CreditService creditService;
 
     private DocumentService documentService;
     private UUID userId;
@@ -46,7 +48,7 @@ class DocumentHistoryPaginationTest {
     @BeforeEach
     void setUp() {
         documentService = new DocumentService(
-                documentRepository, userRepository, storageService, jobQueue);
+                documentRepository, userRepository, storageService, jobQueue, creditService);
         userId = UUID.randomUUID();
     }
 

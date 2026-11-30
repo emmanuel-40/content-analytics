@@ -5,6 +5,7 @@ import com.contentanalytics.entity.Document;
 import com.contentanalytics.entity.DocumentStatus;
 import com.contentanalytics.entity.User;
 import com.contentanalytics.exception.DocumentNotFoundException;
+import com.contentanalytics.exception.InsufficientCreditsException;
 import com.contentanalytics.exception.UserNotFoundException;
 import com.contentanalytics.repository.DocumentRepository;
 import com.contentanalytics.repository.UserRepository;
@@ -32,6 +33,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -41,10 +43,13 @@ import java.util.stream.Collectors;
 @Transactional
 public class DocumentService {
 
+    private static final int UPLOAD_CREDIT_COST = 1;
+
     private final DocumentRepository documentRepository;
     private final UserRepository userRepository;
     private final StorageService storageService; // We'll create this next
     private final JobQueue jobQueue;
+    private final CreditService creditService;
 
     @Value("${app.max-upload-size:10485760}") // 10 MB default
     private long maxUploadSize;
@@ -98,44 +103,71 @@ public class DocumentService {
             throw new IllegalArgumentException("File type ." + fileExtension + " is not allowed");
         }
 
+        // Cheap pre-flight check so a zero-credit account fails before any storage write.
+        // The authoritative, row-locked debit happens after the document row exists.
+        if (!creditService.hasAvailableCredits(userId, UPLOAD_CREDIT_COST)) {
+            throw new InsufficientCreditsException(
+                    "Insufficient credits. Required: " + UPLOAD_CREDIT_COST
+                            + ", available: 0. Buy credits in Billing to analyse more documents.");
+        }
+
         // Save file to storage (S3, local, etc.)
         String fileKey = storageService.saveFile(file, userId);
         log.debug("File saved to storage with key: {}", fileKey);
 
-        // Create document record in database
-        Document document = Document.builder()
-                .fileName(fileName)
-                .fileKey(fileKey)
-                .fileSize(file.getSize())
-                .mimeType(file.getContentType())
-                .pageCount(0) // Will be updated during processing
-                .description(request.getDescription())
-                .status(DocumentStatus.UPLOADED)
-                .processingProgress(0f)
-                .user(user)
-                .createdAt(LocalDateTime.now())
-                .updatedAt(LocalDateTime.now())
-                .build();
-
-        try {
-            document = documentRepository.save(document);
-        } catch (RuntimeException e) {
-            // Storage happens before the DB insert commits. If the insert fails, do not leave
-            // an orphaned object behind. Never mask the original persistence exception.
+        // Storage happens before the DB commit. Remove the object if anything fails, including
+        // a commit-time failure, while keeping the original exception intact.
+        AtomicBoolean fileCleaned = new AtomicBoolean(false);
+        Runnable cleanupStoredFile = () -> {
+            if (!fileCleaned.compareAndSet(false, true)) return;
             try {
                 storageService.deleteFile(fileKey);
             } catch (RuntimeException cleanupError) {
-                log.warn("Failed to remove orphaned upload after DB insert failure: {}", fileKey, cleanupError);
+                log.warn("Failed to remove orphaned upload {}", fileKey, cleanupError);
             }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != TransactionSynchronization.STATUS_COMMITTED) cleanupStoredFile.run();
+                }
+            });
+        }
+
+        try {
+            // Create document record in database
+            Document document = Document.builder()
+                    .fileName(fileName)
+                    .fileKey(fileKey)
+                    .fileSize(file.getSize())
+                    .mimeType(file.getContentType())
+                    .pageCount(0) // Will be updated during processing
+                    .description(request.getDescription())
+                    .status(DocumentStatus.UPLOADED)
+                    .processingProgress(0f)
+                    .user(user)
+                    .createdAt(LocalDateTime.now())
+                    .updatedAt(LocalDateTime.now())
+                    .build();
+
+            document = documentRepository.save(document);
+            log.info("Document created with ID: {} for user: {}", document.getId(), userId);
+
+            // Authoritative debit under the subscription row lock. This joins the document
+            // transaction, so the row, ledger entry, balance change and file either all commit
+            // or all roll back. The ledger reference makes duplicate deliveries harmless.
+            creditService.consumeCreditsForUpload(userId, UPLOAD_CREDIT_COST, document.getId());
+
+            // Queue only after the INSERT is committed, otherwise a worker can claim a
+            // document the creating transaction may still roll back.
+            enqueueAfterCommit(document.getId(), userId);
+
+            return mapToResponseDto(document);
+        } catch (RuntimeException e) {
+            cleanupStoredFile.run();
             throw e;
         }
-        log.info("Document created with ID: {} for user: {}", document.getId(), userId);
-
-        // Queue only after the INSERT is committed, otherwise a worker can claim a
-        // document the creating transaction may still roll back.
-        enqueueAfterCommit(document.getId(), userId);
-
-        return mapToResponseDto(document);
     }
 
     /**

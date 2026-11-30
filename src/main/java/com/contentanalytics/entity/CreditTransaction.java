@@ -59,6 +59,14 @@ public class CreditTransaction {
     @Column(name = "reference_id", length = 255)
     private String referenceId;
 
+    /**
+     * For an AI_ANALYSIS charge, how many credits came from the monthly allowance.
+     * The remainder came from purchased credits. This lets an idempotent refund restore
+     * the exact buckets instead of turning paid credits into expiring monthly credits.
+     */
+    @Column(name = "monthly_credit_amount")
+    private Integer monthlyCreditAmount;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;

@@ -71,6 +71,7 @@ class DocumentProcessingServiceTest {
         verify(webSocketService).sendDocumentCompleted(
                 eq(userId), eq(documentId), eq("source.pdf"), any(), any(), any(),
                 any(), eq(1), any(Long.class));
+        verify(creditService).refundCredits(userId, documentId, 1);
     }
 
     @Test
@@ -94,10 +95,11 @@ class DocumentProcessingServiceTest {
         verify(documentService, never()).markSourceFileDeleted(any());
         verify(webSocketService).sendDocumentFailed(
                 eq(userId), eq(documentId), eq("source.pdf"), anyString(), eq("PROCESSING_ERROR"));
+        verify(creditService).refundCredits(userId, documentId, 1);
     }
 
     @Test
-    @DisplayName("AI failure produces an extractive summary and does not debit credits")
+    @DisplayName("AI failure produces an extractive summary and refunds the upload credit")
     void aiFailureProducesExtractiveSummaryWithoutCharge() {
         UUID documentId = UUID.randomUUID();
         UUID userId = UUID.randomUUID();
@@ -112,7 +114,6 @@ class DocumentProcessingServiceTest {
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
                 .thenReturn(extractedText);
         when(aiAnalysisService.isEnabled()).thenReturn(true);
-        when(creditService.hasAvailableCredits(userId, 1)).thenReturn(true);
         when(aiAnalysisService.analyze(extractedText)).thenReturn(null);
         when(documentService.updateProcessingStatus(documentId, DocumentStatus.PROCESSING, 30f, null))
                 .thenReturn(true);
@@ -129,11 +130,12 @@ class DocumentProcessingServiceTest {
         assertThat(resultCaptor.getValue().summary())
                 .contains("Extractive summary from document text:")
                 .contains("Solar power reduces emissions");
+        verify(creditService).refundCredits(userId, documentId, 1);
         verify(creditService, never()).consumeCredits(eq(userId), eq(1), eq(documentId));
     }
 
     @Test
-    @DisplayName("AI result is charged only after a usable summary exists")
+    @DisplayName("Usable AI result keeps the credit charged at upload")
     void successfulAiResultIsCharged() {
         UUID documentId = UUID.randomUUID();
         UUID userId = UUID.randomUUID();
@@ -148,7 +150,6 @@ class DocumentProcessingServiceTest {
                 new ClaimedDocument(documentId, userId, "source.pdf", fileKey, "application/pdf"));
         when(fileExtractionService.extractText(fileKey, "application/pdf")).thenReturn(extractedText);
         when(aiAnalysisService.isEnabled()).thenReturn(true);
-        when(creditService.hasAvailableCredits(userId, 1)).thenReturn(true);
         when(aiAnalysisService.analyze(extractedText)).thenReturn(aiResult);
         when(documentService.updateProcessingStatus(documentId, DocumentStatus.PROCESSING, 30f, null))
                 .thenReturn(true);
@@ -160,7 +161,8 @@ class DocumentProcessingServiceTest {
         assertThat(processingService.processJob(new DocumentJob(jobId, documentId, userId, 1)))
                 .isEqualTo(DocumentProcessingService.JobOutcome.COMPLETED);
 
-        verify(creditService).consumeCredits(userId, 1, documentId);
+        verify(creditService, never()).refundCredits(eq(userId), eq(documentId), eq(1));
+        verify(creditService, never()).consumeCredits(eq(userId), eq(1), eq(documentId));
         ArgumentCaptor<ProcessedDocument> resultCaptor = ArgumentCaptor.forClass(ProcessedDocument.class);
         verify(documentService).completeProcessing(eq(documentId), resultCaptor.capture());
         assertThat(resultCaptor.getValue().summary()).isEqualTo("AI generated summary");

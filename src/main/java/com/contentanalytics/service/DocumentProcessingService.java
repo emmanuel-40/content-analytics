@@ -1,7 +1,6 @@
 package com.contentanalytics.service;
 
 import com.contentanalytics.entity.DocumentStatus;
-import com.contentanalytics.exception.InsufficientCreditsException;
 import com.contentanalytics.service.DocumentService.ClaimedDocument;
 import com.contentanalytics.service.DocumentService.ProcessedDocument;
 import com.contentanalytics.service.JobQueue.DocumentJob;
@@ -125,39 +124,32 @@ public class DocumentProcessingService {
             int wordCount = countWords(extractedText);
             int charCount = extractedText.length();
 
-            // AI analysis is optional. Check credits before sending document text, but only
-            // debit after a usable result exists so a provider outage never costs the user a
-            // credit. consumeCredits remains idempotent per document for bounded retries.
+            // The credit is debited at upload, after the row-locked balance check. Keep it only
+            // when a usable AI result exists; otherwise return it and produce a basic summary.
             DocumentAnalysisResult analysis = null;
             if (aiAnalysisService.isEnabled()) {
-                if (!creditService.hasAvailableCredits(document.userId(), AI_ANALYSIS_CREDIT_COST)) {
-                    log.warn("No credits available for document {}, using extractive summary", documentId);
-                } else {
-                    try {
-                        DocumentAnalysisResult proposed = aiAnalysisService.analyze(extractedText);
-                        if (proposed != null && proposed.getSummary() != null
-                                && !proposed.getSummary().isBlank()) {
-                            creditService.consumeCredits(
-                                    document.userId(), AI_ANALYSIS_CREDIT_COST, documentId);
-                            analysis = proposed;
-                        } else {
-                            log.warn("AI analysis returned no usable result for document {}, "
-                                    + "using extractive summary", documentId);
-                        }
-                    } catch (InsufficientCreditsException e) {
-                        log.warn("No credits available for document {}, using extractive summary: {}",
-                                documentId, e.getMessage());
-                    } catch (Exception e) {
-                        log.warn("AI analysis failed for document {}, using extractive summary: {}",
-                                documentId, e.getMessage());
+                try {
+                    DocumentAnalysisResult proposed = aiAnalysisService.analyze(extractedText);
+                    if (proposed != null && proposed.getSummary() != null
+                            && !proposed.getSummary().isBlank()) {
+                        analysis = proposed;
+                    } else {
+                        log.warn("AI analysis returned no usable result for document {}, "
+                                + "using extractive summary", documentId);
                     }
+                } catch (Exception e) {
+                    log.warn("AI analysis failed for document {}, using extractive summary: {}",
+                            documentId, e.getMessage());
                 }
+            } else {
+                log.warn("AI analysis disabled for document {}", documentId);
             }
 
             if (analysis == null) {
                 analysis = DocumentAnalysisResult.builder()
                         .summary(BasicAnalysisSummary.fromExtractedText(extractedText))
                         .build();
+                creditService.refundCredits(document.userId(), documentId, AI_ANALYSIS_CREDIT_COST);
             }
 
             requireTransition(documentService.updateProcessingStatus(
@@ -215,6 +207,7 @@ public class DocumentProcessingService {
             }
 
             if (documentService.failProcessing(documentId, e.getMessage())) {
+                creditService.refundCredits(document.userId(), documentId, AI_ANALYSIS_CREDIT_COST);
                 webSocketService.sendDocumentFailed(
                         document.userId(), document.id(), document.fileName(),
                         e.getMessage(), "PROCESSING_ERROR");

@@ -22,6 +22,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -160,17 +161,36 @@ public class CreditService {
     }
 
     /**
-     * Deduct credits for an AI analysis.
+     * Deduct credits inside the caller's transaction.
      *
-     * Runs in its own transaction so the deduction is committed even if the surrounding
-     * document-processing transaction later rolls back.
+     * Upload uses this method so the document row, the debit and the ledger entry commit or
+     * roll back together. {@code MANDATORY} turns a missing transaction into a programming
+     * error instead of a silently independent debit.
+     *
+     * @param documentId the document being analysed, stored on the ledger entry
+     * @throws InsufficientCreditsException when the balance is too low
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void consumeCreditsForUpload(UUID userId, int amount, UUID documentId) {
+        consumeCreditsInternal(userId, amount, documentId);
+    }
+
+    /**
+     * Deduct credits in an independent transaction.
+     *
+     * Kept for callers that need the debit to survive a surrounding rollback. The upload
+     * path deliberately does not use it: the debit must be atomic with the document insert.
      *
      * @param documentId the document being analysed, stored on the ledger entry
      * @throws InsufficientCreditsException when the balance is too low
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void consumeCredits(UUID userId, int amount, UUID documentId) {
-        // Lock the subscription row FIRST. Two duplicate workers for the same
+        consumeCreditsInternal(userId, amount, documentId);
+    }
+
+    private void consumeCreditsInternal(UUID userId, int amount, UUID documentId) {
+        // Lock the subscription row FIRST. Two duplicate uploads/workers for the same
         // document both reach this point; the row lock serialises them.
         Subscription subscription = subscriptionRepository.findByUserIdForUpdate(userId)
                 .orElse(null);
@@ -181,7 +201,7 @@ public class CreditService {
                             "Subscription race: neither created nor found for user " + userId));
         }
 
-        // Re-check UNDER the lock: the pre-lock check alone is a TOCTOU.
+        // Re-check UNDER the lock: the pre-flight check alone is a TOCTOU.
         if (documentId != null
                 && creditTransactionRepository.existsByReferenceIdAndType(
                         documentId.toString(), CreditTransactionType.AI_ANALYSIS)) {
@@ -202,18 +222,60 @@ public class CreditService {
                     "Insufficient credits. Required: " + amount + ", available: " + available);
         }
 
-        // Consume purchased credits first, then the monthly allowance
-        int fromPurchased = Math.min(subscription.getPurchasedCredits(), amount);
+        // Spend the expiring monthly allowance first so paid credits survive period rollover.
+        int unusedMonthly = Math.max(
+                subscription.getMonthlyCreditAllowance() - subscription.getCreditsUsedThisPeriod(), 0);
+        int fromMonthly = Math.min(unusedMonthly, amount);
+        int fromPurchased = amount - fromMonthly;
+        subscription.setCreditsUsedThisPeriod(subscription.getCreditsUsedThisPeriod() + fromMonthly);
         subscription.setPurchasedCredits(subscription.getPurchasedCredits() - fromPurchased);
-        subscription.setCreditsUsedThisPeriod(subscription.getCreditsUsedThisPeriod() + (amount - fromPurchased));
 
         subscriptionRepository.save(subscription);
 
         recordTransaction(subscription, -amount, CreditTransactionType.AI_ANALYSIS,
-                "AI analysis", documentId != null ? documentId.toString() : null);
+                "AI analysis", documentId != null ? documentId.toString() : null, fromMonthly);
 
-        log.debug("Consumed {} credit(s) for user {} (remaining: {})", amount, userId,
-                subscription.getAvailableCredits());
+        log.debug("Consumed {} credit(s) for user {} (monthly: {}, purchased: {}, remaining: {})",
+                amount, userId, fromMonthly, fromPurchased, subscription.getAvailableCredits());
+    }
+
+    /**
+     * Return the upload's credit when no usable AI result was produced or the job failed.
+     * Idempotent per document: the subscription row lock plus the ledger reference make
+     * duplicate worker deliveries safe.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void refundCredits(UUID userId, UUID documentId, int amount) {
+        if (userId == null || documentId == null || amount <= 0) return;
+
+        Subscription subscription = subscriptionRepository.findByUserIdForUpdate(userId)
+                .orElse(null);
+        if (subscription == null) return;
+
+        String reference = documentId.toString();
+        Optional<CreditTransaction> charge = creditTransactionRepository
+                .findByReferenceIdAndType(reference, CreditTransactionType.AI_ANALYSIS);
+        if (charge.isEmpty()) return;
+        if (creditTransactionRepository.existsByReferenceIdAndType(
+                reference, CreditTransactionType.REFUND)) {
+            log.info("Credit for document {} was already refunded", documentId);
+            return;
+        }
+
+        // Restore the exact buckets used by the original charge. Legacy charges have no
+        // bucket recorded; refund those to purchased credits so no allowance is over-granted.
+        int fromMonthly = charge.get().getMonthlyCreditAmount() == null
+                ? 0 : Math.min(charge.get().getMonthlyCreditAmount(), amount);
+        int fromPurchased = amount - fromMonthly;
+        subscription.setCreditsUsedThisPeriod(
+                Math.max(0, subscription.getCreditsUsedThisPeriod() - fromMonthly));
+        subscription.setPurchasedCredits(subscription.getPurchasedCredits() + fromPurchased);
+        subscriptionRepository.save(subscription);
+
+        recordTransaction(subscription, amount, CreditTransactionType.REFUND,
+                "Refund: AI analysis unavailable", reference, fromMonthly);
+        log.info("Refunded {} credit(s) for document {} (monthly: {}, purchased: {})",
+                amount, documentId, fromMonthly, fromPurchased);
     }
 
     /**
@@ -299,9 +361,8 @@ public class CreditService {
     }
 
     /**
-     * Cheap pre-flight check before sending document text to a paid provider. This is not an
-     * authorization decision: consumeCredits re-checks under a row lock and remains the
-     * authoritative debit.
+     * Cheap pre-flight check before writing a file. This is not an authorization decision:
+     * consumeCreditsForUpload re-checks under a row lock and remains the authoritative debit.
      */
     @Transactional
     public boolean hasAvailableCredits(UUID userId, int amount) {
@@ -349,6 +410,12 @@ public class CreditService {
      */
     private void recordTransaction(Subscription subscription, int amount,
                                    CreditTransactionType type, String description, String referenceId) {
+        recordTransaction(subscription, amount, type, description, referenceId, null);
+    }
+
+    private void recordTransaction(Subscription subscription, int amount,
+                                   CreditTransactionType type, String description, String referenceId,
+                                   Integer monthlyCreditAmount) {
         CreditTransaction transaction = CreditTransaction.builder()
                 .user(subscription.getUser())
                 .amount(amount)
@@ -356,6 +423,7 @@ public class CreditService {
                 .type(type)
                 .description(description)
                 .referenceId(referenceId)
+                .monthlyCreditAmount(monthlyCreditAmount)
                 .build();
 
         creditTransactionRepository.save(transaction);

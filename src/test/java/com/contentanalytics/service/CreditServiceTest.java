@@ -1,6 +1,8 @@
 package com.contentanalytics.service;
 
 import com.contentanalytics.dto.SubscriptionDto;
+import com.contentanalytics.entity.CreditTransaction;
+import com.contentanalytics.entity.CreditTransactionType;
 import com.contentanalytics.entity.Subscription;
 import com.contentanalytics.entity.SubscriptionStatus;
 import com.contentanalytics.entity.SubscriptionTier;
@@ -10,6 +12,7 @@ import com.contentanalytics.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -97,6 +100,100 @@ class CreditServiceTest {
         Subscription result = service.getOrCreateSubscription(userId);
 
         assertThat(result).isSameAs(sub);
+    }
+
+    @Test
+    @DisplayName("upload debit spends expiring monthly credits before purchased credits")
+    void uploadDebitSpendsMonthlyCreditsFirst() {
+        UUID userId = UUID.randomUUID();
+        UUID documentId = UUID.randomUUID();
+        Subscription sub = subscription(2, 3);
+
+        when(subscriptionRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(sub));
+        when(subscriptionRepository.save(any(Subscription.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.consumeCreditsForUpload(userId, 3, documentId);
+
+        assertThat(sub.getCreditsUsedThisPeriod()).isEqualTo(5);
+        assertThat(sub.getPurchasedCredits()).isEqualTo(3);
+
+        ArgumentCaptor<CreditTransaction> captor = ArgumentCaptor.forClass(CreditTransaction.class);
+        verify(creditTransactionRepository).save(captor.capture());
+        assertThat(captor.getValue().getAmount()).isEqualTo(-3);
+        assertThat(captor.getValue().getMonthlyCreditAmount()).isEqualTo(3);
+        assertThat(captor.getValue().getReferenceId()).isEqualTo(documentId.toString());
+    }
+
+    @Test
+    @DisplayName("refund restores the original credit buckets and runs once per document")
+    void refundRestoresOriginalBucketsOnlyOnce() {
+        UUID userId = UUID.randomUUID();
+        UUID documentId = UUID.randomUUID();
+        String reference = documentId.toString();
+        Subscription sub = subscription(3, 3);
+        CreditTransaction charge = CreditTransaction.builder()
+                .amount(-1)
+                .monthlyCreditAmount(1)
+                .referenceId(reference)
+                .type(CreditTransactionType.AI_ANALYSIS)
+                .build();
+
+        when(subscriptionRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(sub));
+        when(creditTransactionRepository.findByReferenceIdAndType(
+                reference, CreditTransactionType.AI_ANALYSIS)).thenReturn(Optional.of(charge));
+        when(creditTransactionRepository.existsByReferenceIdAndType(reference, CreditTransactionType.REFUND))
+                .thenReturn(false, true);
+        when(subscriptionRepository.save(any(Subscription.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.refundCredits(userId, documentId, 1);
+        service.refundCredits(userId, documentId, 1);
+
+        assertThat(sub.getCreditsUsedThisPeriod()).isEqualTo(2);
+        assertThat(sub.getPurchasedCredits()).isEqualTo(3);
+        verify(creditTransactionRepository, times(1)).save(any(CreditTransaction.class));
+    }
+
+    @Test
+    @DisplayName("refund of a paid charge returns a purchased credit")
+    void refundRestoresPurchasedCredit() {
+        UUID userId = UUID.randomUUID();
+        UUID documentId = UUID.randomUUID();
+        String reference = documentId.toString();
+        Subscription sub = subscription(10, 0);
+        CreditTransaction charge = CreditTransaction.builder()
+                .amount(-1)
+                .monthlyCreditAmount(0)
+                .referenceId(reference)
+                .type(CreditTransactionType.AI_ANALYSIS)
+                .build();
+
+        when(subscriptionRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(sub));
+        when(creditTransactionRepository.findByReferenceIdAndType(
+                reference, CreditTransactionType.AI_ANALYSIS)).thenReturn(Optional.of(charge));
+        when(subscriptionRepository.save(any(Subscription.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.refundCredits(userId, documentId, 1);
+
+        assertThat(sub.getCreditsUsedThisPeriod()).isEqualTo(10);
+        assertThat(sub.getPurchasedCredits()).isEqualTo(1);
+    }
+
+    private Subscription subscription(int used, int purchased) {
+        return Subscription.builder()
+                .id(UUID.randomUUID())
+                .user(new com.contentanalytics.entity.User())
+                .tier(SubscriptionTier.FREE)
+                .monthlyCreditAllowance(10)
+                .creditsUsedThisPeriod(used)
+                .purchasedCredits(purchased)
+                .status(SubscriptionStatus.ACTIVE)
+                .periodStart(LocalDateTime.now(CLOCK))
+                .periodEnd(LocalDateTime.now(CLOCK).plusDays(30))
+                .autoRenew(true)
+                .build();
     }
 
     private Subscription subscriptionWithCredits(int credits) {

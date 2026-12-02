@@ -114,8 +114,8 @@ public class PaymentController {
         return ResponseEntity.ok(Map.of(
                 "configured", paymentService.isConfigured(),
                 "testMode", paymentService.isTestMode(),
-                "packs", PaymentService.CREDIT_PACKS,
-                "currency", PaymentService.CURRENCY));
+                "packs", paymentService.getCreditPacks(),
+                "currency", paymentService.getCurrency()));
     }
 
     private PaymentTransactionDto toDto(PaymentTransaction tx) {

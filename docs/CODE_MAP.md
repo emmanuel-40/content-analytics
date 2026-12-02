@@ -32,7 +32,7 @@ Important rules baked into the code:
 - **Webhook HMAC is verified before any dedupe claim.** No attacker-controlled
   JSON can occupy an idempotency key before the signature is checked.
 - **Provider HTTP, S3 I/O and queue publishes happen outside DB transactions.**
-- **Payments are USD cents end-to-end:** `200`, `800`, `1600` = `$2`, `$8`, `$16`.
+- **Payments are currency-configurable minor units:** NGN default `200000`, `800000`, `1600000` = `₦2,000`, `₦8,000`, `₦16,000`; USD `200`, `800`, `1600` = `$2`, `$8`, `$16` when Paystack enables USD.
 - **Refresh tokens are single-use:** SHA-256 hash only, atomic ACTIVE -> USED
   claim, replay revokes the whole family, `token_version` invalidates old JWTs.
 - **Document jobs are claimed with a guarded transition + `@Version`.** Duplicate
@@ -76,7 +76,7 @@ Important rules baked into the code:
 | `controller/DocumentController.java` | Upload/list/get/search/report/delete documents and expose stats. |
 | `controller/DocumentWebSocketController.java` | STOMP destination handling for document progress/complete/failure messages. |
 | `controller/HealthController.java` | Rich health payload (DB, Redis, disk, app metadata). |
-| `controller/PaymentController.java` | `/api/payments/{initialize,webhook,verify,history,status}`; USD packs, HMAC webhook, browser reconcile. |
+| `controller/PaymentController.java` | `/api/payments/{initialize,webhook,verify,history,status}`; currency-configurable packs, HMAC webhook, browser reconcile. |
 | `controller/ProfileController.java` | Profile read/update, avatar upload/delete/validation, password change. |
 | `controller/SubscriptionController.java` | Subscription tier/current-plan endpoints. |
 
@@ -117,8 +117,8 @@ Important rules baked into the code:
 | File | What it does |
 |---|---|
 | `dto/InitializePaymentRequestDto.java` | Requested credit pack. |
-| `dto/InitializePaymentResponseDto.java` | Reference, checkout URL, USD cents, credits, public key, status. |
-| `dto/PaymentTransactionDto.java` | Payment history row with USD `amountCents`. |
+| `dto/InitializePaymentResponseDto.java` | Reference, checkout URL, amount in the active currency's minor unit, credits, public key, status. |
+| `dto/PaymentTransactionDto.java` | Payment history row with `amountCents` in the active currency's minor unit. |
 | `dto/PurchaseCreditsRequestDto.java` | Purchase/credit top-up request. |
 | `dto/CreditTransactionDto.java` | Credit ledger movement (type, amount, balance after, reference). |
 | `dto/SubscriptionDto.java` | Subscription tier, allowance and period. |
@@ -158,7 +158,7 @@ Important rules baked into the code:
 | `entity/SubscriptionTier.java` | `FREE`, `PREMIUM`, `ENTERPRISE`. |
 | `entity/CreditTransaction.java` | Immutable-style credit ledger row with type and balance after. |
 | `entity/CreditTransactionType.java` | Allocation, purchase, AI debit, expiry, refund, admin adjustment. |
-| `entity/PaymentTransaction.java` | Checkout reference, USD `amountCents`, credits, status, `@Version`. |
+| `entity/PaymentTransaction.java` | Checkout reference, `amountCents` in the active currency's minor unit, credits, status, `@Version`. |
 | `entity/PaymentStatus.java` | `PENDING`, `SUCCESS`, `FAILED`, `ABANDONED`. |
 | `entity/AuditLog.java` | Security/audit events with actor, action, IP and details. |
 | `entity/HealthMetric.java` | Historical health snapshot. |
@@ -240,8 +240,8 @@ Important rules baked into the code:
 |---|---|
 | `service/CreditService.java` | Monthly allocation, purchases, AI debits, expiry, duplicate-reference guards. |
 | `service/payment/PaymentProvider.java` | Provider interface: initialize, verify, HMAC check, config flags. |
-| `service/payment/PaystackProvider.java` | Paystack HTTP client; sends `currency=USD`, verifies HMAC and re-queries transactions. |
-| `service/payment/PaymentService.java` | USD packs, PENDING row before provider call, webhook/verify application, amount guard, idempotent crediting. |
+| `service/payment/PaystackProvider.java` | Paystack HTTP client; sends the configured currency (NGN default), verifies HMAC and re-queries transactions. |
+| `service/payment/PaymentService.java` | Currency-configurable packs, PENDING row before provider call, webhook/verify application, amount guard, idempotent crediting. |
 | `service/WebhookIdempotencyService.java` | Redis helper for webhook dedupe claims (optimization only, never authoritative). |
 
 ### Documents, jobs, AI and storage
@@ -350,13 +350,13 @@ Important rules baked into the code:
 | `service/StorageServiceTest.java` | Save/delete and path-traversal rejection. |
 | `service/WebSocketServiceTest.java` | Progress/completion/failure message contents. |
 | `service/AiAnalysisServiceTest.java` | Provider dispatch and graceful degradation. |
-| `service/payment/PaymentServiceTest.java` | USD packs, PENDING row, HMAC, amount guard, idempotent crediting. |
+| `service/payment/PaymentServiceTest.java` | USD-fixture packs, PENDING row, HMAC, amount guard, idempotent crediting. |
 
 ## 15. Docs and automation
 
 | File | What it does |
 |---|---|
-| `docs/API.md` | Endpoint reference, including USD Paystack flow. |
+| `docs/API.md` | Endpoint reference, including the currency-configurable Paystack flow. |
 | `docs/ARCHITECTURE.md` | System topology and design decisions. |
 | `docs/AUTHENTICATION.md` | Cookies, JWT, refresh rotation, Google OAuth. |
 | `docs/DEPLOYMENT.md` | Render/Supabase/Upstash/Paystack setup and env vars. |

@@ -18,9 +18,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Checkout orchestration: initialize, webhook, verify, history.
@@ -39,14 +42,21 @@ import java.util.UUID;
 @Slf4j
 public class PaymentService {
 
-    /** Charge currency sent to Paystack and reported to the SPA. */
-    public static final String CURRENCY = "USD";
+    /**
+     * Charge currency sent to Paystack and reported to the SPA. NGN works on
+     * every Nigerian account; USD must be enabled by Paystack first. Change it
+     * with {@code PAYMENTS_CURRENCY} - the matching price list below is picked
+     * automatically.
+     */
+    @Value("${app.payments.currency:NGN}")
+    private String currency;
 
-    /** Price list: credits - USD cents. Single place so API, webhook and tests agree. */
-    public static final Map<Integer, Integer> CREDIT_PACKS = Map.of(
-            10, 200,    // 10 credits = USD 2.00 (Paystack USD minimum)
-            50, 800,    // 50 credits = USD 8.00 (save 20%)
-            120, 1600); // 120 credits = USD 16.00 (save 33%)
+    /** Price lists in each currency's minor unit (kobo/cents). */
+    @Value("#{${app.payments.packs.NGN:{10:200000,50:800000,120:1600000}}}")
+    private Map<Integer, Integer> ngnPacks;
+
+    @Value("#{${app.payments.packs.USD:{10:200,50:800,120:1600}}}")
+    private Map<Integer, Integer> usdPacks;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final TypeReference<Map<String, Object>> WEBHOOK_PAYLOAD_TYPE =
@@ -86,10 +96,11 @@ public class PaymentService {
      * the provider for a checkout URL outside any transaction.
      */
     public PaymentTransaction initializeCheckout(UUID userId, int credits) {
-        Integer amountCents = CREDIT_PACKS.get(credits);
+        Map<Integer, Integer> packs = getCreditPacks();
+        Integer amountCents = packs.get(credits);
         if (amountCents == null) {
             throw new IllegalArgumentException(
-                    "Unknown credit pack '" + credits + "'. Available: " + CREDIT_PACKS.keySet());
+                    "Unknown credit pack '" + credits + "'. Available: " + packs.keySet());
         }
 
         User user = userRepository.findById(userId)
@@ -126,8 +137,8 @@ public class PaymentService {
             return paymentRepository.save(stored);
         });
 
-        log.info("Checkout {} opened for user {} ({} credits, {} USD cents)",
-                reference, userId, credits, amountCents);
+        log.info("Checkout {} opened for user {} ({} credits, {} {} minor units)",
+                reference, userId, credits, amountCents, getCurrency());
         return result;
     }
 
@@ -273,8 +284,8 @@ public class PaymentService {
             tx.setStatus(PaymentStatus.FAILED);
             tx.setRawWebhook(rawWebhook);
             paymentRepository.save(tx);
-            log.error("Amount mismatch on {}: expected {} USD cents, provider says {}",
-                    reference, tx.getAmountCents(), confirmed.amountCents());
+            log.error("Amount mismatch on {}: expected {} {} minor units, provider says {}",
+                    reference, tx.getAmountCents(), getCurrency(), confirmed.amountCents());
             return Optional.empty();
         }
 
@@ -317,6 +328,25 @@ public class PaymentService {
     @Transactional(readOnly = true)
     public java.util.List<PaymentTransaction> history(UUID userId) {
         return paymentRepository.findByUserIdOrderByCreatedAtDesc(userId);
+    }
+
+    /** ISO currency code currently charged, upper-case. */
+    public String getCurrency() {
+        return currency == null || currency.isBlank()
+                ? "NGN"
+                : currency.trim().toUpperCase(Locale.ROOT);
+    }
+
+    /** Pack -> price in the active currency's minor unit, smallest pack first. */
+    public Map<Integer, Integer> getCreditPacks() {
+        Map<Integer, Integer> configured = "USD".equals(getCurrency()) ? usdPacks : ngnPacks;
+        if (configured == null || configured.isEmpty()) {
+            throw new IllegalStateException("No credit packs configured for " + getCurrency());
+        }
+        return configured.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
+                        (left, right) -> left, LinkedHashMap::new));
     }
 
     public boolean isConfigured() {

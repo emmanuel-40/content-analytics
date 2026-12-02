@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -37,6 +38,10 @@ public class PaystackProvider implements PaymentProvider {
     @Value("${app.payments.paystack.public-key:}")
     private String publicKey;
 
+    /** Charge currency; must be enabled on the Paystack account. */
+    @Value("${app.payments.currency:NGN}")
+    private String currency;
+
     /** Explicit timeouts: a slow provider must never hold a DB connection hostage. */
     private final OkHttpClient httpClient = new OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
@@ -59,7 +64,7 @@ public class PaystackProvider implements PaymentProvider {
             String json = objectMapper.writeValueAsString(Map.of(
                     "email", email,
                     "amount", amountCents,
-                    "currency", "USD",
+                    "currency", chargeCurrency(),
                     "reference", reference,
                     "callback_url", callbackUrl));
 
@@ -82,10 +87,12 @@ public class PaystackProvider implements PaymentProvider {
                     }
                     if ("unsupported_currency".equals(code)) {
                         // The integration is valid, but the merchant account has not
-                        // been enabled for USD. This is actionable by the owner, so
-                        // surface it instead of hiding it behind a generic 500.
+                        // been enabled for this currency. This is actionable by the
+                        // owner, so surface it instead of hiding it behind a 500.
                         throw new IllegalArgumentException(
-                                "USD is not enabled on this Paystack account. Enable USD in Paystack settings, then retry.");
+                                chargeCurrency() + " is not enabled on this Paystack account. "
+                                        + "Enable it in Paystack settings, or charge an enabled "
+                                        + "currency (PAYMENTS_CURRENCY), then retry.");
                     }
                     throw new IllegalStateException("Payment provider error (" + response.code() + ")");
                 }
@@ -125,10 +132,11 @@ public class PaystackProvider implements PaymentProvider {
                     return new VerifyResult(false, 0, null);
                 }
                 JsonNode data = objectMapper.readTree(body).path("data");
-                // The checkout is opened in USD; refuse to credit a charge that
-                // Paystack settled in another currency even if status says success.
+                // The checkout is opened in the configured currency; refuse to
+                // credit a charge Paystack settled in another currency even if
+                // the status says success.
                 boolean currencyOk = data.hasNonNull("currency")
-                        && "USD".equalsIgnoreCase(data.path("currency").asText());
+                        && chargeCurrency().equalsIgnoreCase(data.path("currency").asText());
                 boolean paid = "success".equalsIgnoreCase(data.path("status").asText()) && currencyOk;
                 return new VerifyResult(paid, data.path("amount").asInt(0),
                         data.path("paid_at").asText(null));
@@ -171,6 +179,12 @@ public class PaystackProvider implements PaymentProvider {
 
     /** Public key is safe to expose to the SPA (it only opens the popup). */
     public String getPublicKey() { return publicKey == null ? "" : publicKey; }
+
+    private String chargeCurrency() {
+        return currency == null || currency.isBlank()
+                ? "NGN"
+                : currency.trim().toUpperCase(Locale.ROOT);
+    }
 
     /** False while no secret key is configured - the SPA hides Buy until then. */
     public boolean isConfigured() {

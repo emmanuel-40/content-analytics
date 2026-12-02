@@ -100,13 +100,16 @@ EMAIL_FROM_ADDRESS=no-reply@yourdomain.com
 PAYSTACK_SECRET_KEY=sk_test_xxx        # or sk_live_xxx when actually going live
 PAYSTACK_PUBLIC_KEY=pk_test_xxx        # or pk_live_xxx to match the secret key
 PAYMENTS_CALLBACK_URL=https://<your-frontend>/payment/callback   # optional; defaults to FRONTEND_URL + /payment/callback
+PAYMENTS_CURRENCY=NGN                  # NGN works on any Nigerian account; USD needs Paystack approval
 ```
 
-Paystack is USD end-to-end: packs are 200/800/1600 cents (`$2/$8/$16`), and
-`currency: "USD"` is sent on every initialize/verify call. Enable USD in the
-Paystack dashboard before testing. Use `sk_test_`/`pk_test_` in test mode; never
-mix test and live keys. The secret key also verifies the webhook HMAC, so it is
-required even if the browser uses `/verify`.
+Packs are configured per currency in `application.properties`. The default is
+NGN: 200_000/800_000/1_600_000 kobo (₦2,000/₦8,000/₦16,000). When Paystack
+enables USD, set `PAYMENTS_CURRENCY=USD` and the app automatically uses the USD
+list (200/800/1600 cents = `$2/$8/$16`); `currency` on every
+initialize/verify call follows the same setting. Use `sk_test_`/`pk_test_` in
+test mode; never mix test and live keys. The secret key also verifies the
+webhook HMAC, so it is required even if the browser uses `/verify`.
 
 In Paystack Dashboard -> Settings -> Webhooks, add:
 

@@ -99,17 +99,19 @@ once). `/verify` reconciles a returning browser through the same verified path.
 
 | Method + path | Auth | Notes |
 |---|---|---|
-| `POST /api/payments/initialize` | cookie | Body `{credits}` -> `{reference, checkoutUrl, amountCents, credits, publicKey, status}`. Open `checkoutUrl` in Paystack (USD checkout). |
+| `POST /api/payments/initialize` | cookie | Body `{credits}` -> `{reference, checkoutUrl, amountCents, credits, publicKey, status}`. Open `checkoutUrl` in Paystack (hosted checkout in the configured currency). |
 | `GET /api/payments/verify?reference=` | cookie | Re-queries Paystack and applies credit on success (same logic as webhook). |
 | `POST /api/payments/webhook` | no (HMAC) | Paystack -> us. Verify `x-paystack-signature`; always `200 {status:received}` unless the body is unreadable. |
 | `GET /api/payments/history` | cookie | Own checkout attempts, newest first. |
-| `GET /api/payments/status` | no | `{configured, testMode, packs, currency}` (`currency: "USD"`, `packs` in cents) - SPA hides the Buy button while unconfigured. |
+| `GET /api/payments/status` | no | `{configured, testMode, packs, currency}` (`currency: "NGN"` by default, `packs` in the currency's minor unit) - SPA hides the Buy button while unconfigured. |
 
-> Test mode uses `sk_test_...` / `pk_test_...` keys; going live is only a key swap
-> to `sk_live_...` / `pk_live_...` on Render - **no code change**. USD must be
-> enabled on the Paystack integration. Locally, test with card
-> `4084 0840 8408 4081` (any future expiry and CVC); the webhook needs a public
-> URL (ngrok) or the browser can reconcile through `/verify` after paying.
+> Test mode uses `sk_test_...` / `pk_test_...` keys; going live is a key swap
+> to `sk_live_...` / `pk_live_...` on Render - **no code change**. The charge
+> currency is `PAYMENTS_CURRENCY` (default `NGN`, which every Nigerian account
+> accepts). Switch it to `USD` only after Paystack enables USD on the account.
+> Locally, test with card `4084 0840 8408 4081` (any future expiry and CVC);
+> the webhook needs a public URL (ngrok) or the browser can reconcile through
+> `/verify` after paying.
 
 ## Ops
 

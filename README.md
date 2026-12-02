@@ -298,7 +298,11 @@ sequenceDiagram
   Note over API: Same applyVerifiedPayment path, owner-checked
 ```
 
-Credit packs (USD cents, Paystack `currency=USD`): 10 → 200 ($2.00), 50 → 800 ($8.00), 120 → 1_600 ($16.00).
+Credit packs are configurable per currency (`app.payments.packs`, minor units).
+The shipped default is NGN: 10 → 200_000 (₦2,000), 50 → 800_000 (₦8,000),
+120 → 1_600_000 (₦16,000). Set `PAYMENTS_CURRENCY=USD` after Paystack enables
+USD on the account to use the USD list: 200 ($2.00), 800 ($8.00), 1_600
+($16.00).
 
 Admin-only `POST /api/subscription/purchase-credits` seeds balances for demos/tests — not the real money path.
 

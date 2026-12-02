@@ -61,10 +61,23 @@ flowchart TB
 
 ## 2. Create the Render service
 
-- New -> Web Service -> point at this repo. Build: `./mvnw -q -DskipTests package`;
-  start: `java -jar target/*.jar --spring.profiles.active=prod`
-  (or set `SPRING_PROFILES_ACTIVE=prod` in Environment and start plain `java -jar`).
+The published image is **one service** that serves the API and the SPA on the
+same origin. That keeps the HttpOnly auth cookies `SameSite=Lax/Strict` and
+avoids a second free instance (the free plan allows ~750 instance-hours/month,
+which one always-on service already uses).
+
+- New -> Web Service -> this repo -> Runtime **Docker** (uses the root
+  `Dockerfile`). The Docker build compiles the jar, clones the public SPA repo
+  (`FRONTEND_REF=main`), builds it with `VITE_API_URL=/`, and copies the result
+  to `/app/public`.
+- Alternatively, keep a native build (`./mvnw -q -DskipTests package`, start
+  `java -jar target/*.jar --spring.profiles.active=prod`) and host the SPA
+  separately; then build the SPA with `VITE_API_URL=https://<backend>` and set
+  the CORS/WebSocket origins to the frontend URL.
 - Health check path: `/api/health`. Free instances sleep - first request after idle is slow.
+- `SpaForwardFilter` serves `index.html` for SPA deep links (e.g.
+  `/payment/callback`). API, OAuth, `/ws`, `/actuator` and file requests are
+  never rewritten. Disable with `APP_SPA_ENABLED=false` for backend-only deploys.
 
 ## 3. Set Render env vars
 
@@ -84,9 +97,9 @@ RABBITMQ_URL=amqps://user:pass@host:port/vhost
 # APP_QUEUE_TYPE defaults to rabbitmq. Only set APP_QUEUE_TYPE=async as a temporary
 # fallback while the broker is down: outbox rows stay durable until it returns.
 JWT_SECRET=<openssl rand -base64 64, MUST be 64+ bytes>
-FRONTEND_URL=https://<your-frontend>
-CORS_ALLOWED_ORIGINS=https://<your-frontend>
-WEBSOCKET_ALLOWED_ORIGINS=https://<your-frontend>
+FRONTEND_URL=https://<your-service>.onrender.com
+CORS_ALLOWED_ORIGINS=https://<your-service>.onrender.com
+WEBSOCKET_ALLOWED_ORIGINS=https://<your-service>.onrender.com
 GOOGLE_CLIENT_ID=<optional, enables Google sign-in>
 GOOGLE_CLIENT_SECRET=<optional>
 AWS_S3_BUCKET_NAME=<bucket>
@@ -99,8 +112,9 @@ BREVO_API_KEY=<optional>
 EMAIL_FROM_ADDRESS=no-reply@yourdomain.com
 PAYSTACK_SECRET_KEY=sk_test_xxx        # or sk_live_xxx when actually going live
 PAYSTACK_PUBLIC_KEY=pk_test_xxx        # or pk_live_xxx to match the secret key
-PAYMENTS_CALLBACK_URL=https://<your-frontend>/payment/callback   # optional; defaults to FRONTEND_URL + /payment/callback
+PAYMENTS_CALLBACK_URL=https://<your-service>.onrender.com/payment/callback   # optional; defaults to FRONTEND_URL + /payment/callback
 PAYMENTS_CURRENCY=NGN                  # NGN works on any Nigerian account; USD needs Paystack approval
+APP_SPA_ENABLED=true                   # false only for a backend-only deployment
 ```
 
 Packs are configured per currency in `application.properties`. The default is

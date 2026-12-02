@@ -178,6 +178,16 @@ public class SecurityConfig {
 
                         .requestMatchers("/ws/**").permitAll()
 
+                        // Bundled SPA shell/assets. These are public files; data
+                        // still lives behind /api/** and the SPA's ProtectedRoute.
+                        .requestMatchers(HttpMethod.GET,
+                                "/", "/index.html", "/assets/**", "/favicon.ico",
+                                "/vite.svg", "/robots.txt",
+                                "/login", "/register", "/forgot-password",
+                                "/reset-password", "/verify-email",
+                                "/auth/callback", "/payment/callback",
+                                "/app", "/app/**").permitAll()
+
                         // Everything else protected
                         .anyRequest().authenticated()
                 )

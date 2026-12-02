@@ -53,8 +53,9 @@ Important rules baked into the code:
 | `config/OpenApiConfig.java` | Swagger UI `/swagger-ui.html`, JSON `/v3/api-docs`, Bearer JWT authorize scheme, proprietary license metadata. |
 | `config/PasswordConfig.java` | BCrypt password encoder bean. |
 | `config/RabbitMqConfig.java` | Declares exchange/queue/binding; falls back to async when broker is absent. |
-| `config/SecurityConfig.java` | The main security chain: public auth/payment/webhook/health routes, JWT filter, OAuth2 login, CSRF, CORS, authorized API routes. |
-| `config/WebMvcConfig.java` | MVC helpers such as view/controller extras used by the SPA fallback. |
+| `config/SecurityConfig.java` | The main security chain: public auth/payment/webhook/health routes, JWT filter, OAuth2 login, CSRF, CORS, authorized API routes; permits the bundled SPA shell. |
+| `config/SpaForwardFilter.java` | History fallback for the bundled SPA: forwards non-API GET routes to `index.html` (active only with `app.spa.enabled=true`). |
+| `config/WebMvcConfig.java` | Registers the rate-limiting interceptor on `/api/**`. |
 | `config/WebSocketConfig.java` | STOMP endpoint `/ws`, broker, origin checks and principal handling. |
 
 ## 3. Cross-cutting annotations, aspects and interceptors
@@ -366,5 +367,6 @@ Important rules baked into the code:
 | `.github/workflows/ci.yml` | `clean verify` on push/PR to main/development; H2 tests, no service containers. |
 | `docker-compose.yml` | Full local stack: app + Postgres + Redis + RabbitMQ. |
 | `docker-compose.app.yml` | App-only compose for use with external services. |
-| `Dockerfile` | Multi-stage JDK 21 build and slim runtime image. |
+| `Dockerfile` | Three-stage build: JDK 21 jar, frontend SPA build, slim runtime serving both. |
+| `render.yaml` | Render Blueprint for the single free Web Service (Docker) plus secret prompts. |
 | `LICENSE` | Proprietary, all rights reserved. |

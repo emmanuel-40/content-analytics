@@ -69,7 +69,8 @@ which one always-on service already uses).
 - New -> Web Service -> this repo -> Runtime **Docker** (uses the root
   `Dockerfile`). The Docker build compiles the jar, clones the public SPA repo
   (`FRONTEND_REF=main`), builds it with `VITE_API_URL=/`, and copies the result
-  to `/app/public`.
+  to `/app/public`. `render.yaml` in the repo root is a Blueprint that creates
+  the service and prompts for the secrets.
 - Alternatively, keep a native build (`./mvnw -q -DskipTests package`, start
   `java -jar target/*.jar --spring.profiles.active=prod`) and host the SPA
   separately; then build the SPA with `VITE_API_URL=https://<backend>` and set
@@ -78,6 +79,11 @@ which one always-on service already uses).
 - `SpaForwardFilter` serves `index.html` for SPA deep links (e.g.
   `/payment/callback`). API, OAuth, `/ws`, `/actuator` and file requests are
   never rewritten. Disable with `APP_SPA_ENABLED=false` for backend-only deploys.
+- **Auto-deploy is off** (`autoDeployTrigger: off`). Create a Deploy Hook in
+  Render -> service -> Settings and add its URL as the `RENDER_DEPLOY_HOOK_URL`
+  secret in both GitHub repos. The CI workflows run the tests and only then POST
+  the hook, so a red build cannot reach production. The frontend workflow exists
+  because the image clones `main` from the SPA repo at build time.
 
 ## 3. Set Render env vars
 

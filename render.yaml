@@ -1,0 +1,92 @@
+# Render Blueprint - one free Web Service serving the API + bundled SPA.
+#
+#   1. Push this file to the backend repo (done).
+#   2. Render Dashboard -> New -> Blueprint -> pick this repo.
+#   3. Fill the `sync: false` values (secrets are never stored here).
+#   4. Deploy. Render injects RENDER_EXTERNAL_URL, so FRONTEND_URL, CORS and the
+#      Paystack callback all default to the service's own https URL.
+#
+# The Dockerfile clones and builds the public frontend repo at image build time.
+# A frontend-only change needs a manual redeploy (or a deploy hook / repository
+# dispatch) because Render watches this backend repo.
+services:
+  - type: web
+    name: content-analytics
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    # Deploys are triggered by the GitHub Actions deploy job (POST to the
+    # Render deploy hook) only after CI passes. Add the hook URL as the
+    # RENDER_DEPLOY_HOOK_URL secret in both repos.
+    autoDeployTrigger: off
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: prod
+
+      # Auth
+      - key: JWT_SECRET
+        generateValue: true
+
+      # Supabase Postgres (transaction pooler; keep prepareThreshold=0)
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+
+      # Upstash Redis
+      - key: REDIS_HOST
+        sync: false
+      - key: REDIS_PORT
+        value: "6379"
+      - key: REDIS_PASSWORD
+        sync: false
+
+      # CloudAMQP (amqps://user:pass@host:port/vhost)
+      - key: RABBITMQ_URL
+        sync: false
+
+      # Supabase Storage (S3-compatible)
+      - key: AWS_S3_BUCKET_NAME
+        sync: false
+      - key: AWS_REGION
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_S3_ENDPOINT
+        sync: false
+
+      # Email (Brevo HTTP API) and AI
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM_ADDRESS
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+
+      # Google OAuth (optional)
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+
+      # Paystack - test keys only until the account is live
+      - key: PAYSTACK_SECRET_KEY
+        sync: false
+      - key: PAYSTACK_PUBLIC_KEY
+        sync: false
+      - key: PAYMENTS_CURRENCY
+        value: NGN
+
+      # Explicit overrides only when the SPA lives on another origin.
+      # - key: FRONTEND_URL
+      #   value: https://your-frontend.example
+      # - key: CORS_ALLOWED_ORIGINS
+      #   value: https://your-frontend.example
+      # - key: WEBSOCKET_ALLOWED_ORIGINS
+      #   value: https://your-frontend.example

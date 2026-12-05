@@ -120,6 +120,28 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * Correct password, unverified email. Deliberately a distinct status/code so the
+     * browser can offer "resend verification email"; it is only ever reached after the
+     * credential check, so it does not leak account existence.
+     */
+    @ExceptionHandler(EmailNotVerifiedException.class)
+    public ResponseEntity<ErrorResponse> handleEmailNotVerifiedException(
+            EmailNotVerifiedException ex,
+            WebRequest request) {
+
+        ErrorResponse errorResponse = ErrorResponse.builder()
+                .timestamp(LocalDateTime.now())
+                .status(HttpStatus.FORBIDDEN.value())
+                .code("EMAIL_NOT_VERIFIED")
+                .message(ex.getMessage())
+                .email(ex.getEmail())
+                .path(request.getDescription(false).replace("uri=", ""))
+                .build();
+
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(errorResponse);
+    }
+
+    /**
      * Handle authentication exceptions
      */
     @ExceptionHandler(AuthenticationException.class)

@@ -5,15 +5,18 @@ import com.contentanalytics.repository.CreditTransactionRepository;
 import com.contentanalytics.repository.PaymentTransactionRepository;
 import com.contentanalytics.repository.SubscriptionRepository;
 import com.contentanalytics.repository.UserRepository;
+import com.contentanalytics.scheduler.PaymentReconciliationScheduler;
 import com.contentanalytics.service.CreditService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.Optional;
@@ -51,6 +54,12 @@ class PaymentServiceTest {
 
     @Autowired
     private CreditService creditService;
+
+    @Autowired
+    private PaymentReconciliationScheduler reconciler;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     private StubProvider stub;
 
@@ -166,6 +175,22 @@ class PaymentServiceTest {
     }
 
     @Test
+    @DisplayName("wrong-currency success fails instead of crediting")
+    void currencyMismatchFails() {
+        User user = user(MARKER + "-currency@example.com");
+        PaymentTransaction tx = seedPending(user, 10);
+        stub.paid = true;
+        stub.paidAmountCents = 200;
+        stub.currency = "NGN"; // test profile charges USD
+
+        paymentService.handleWebhook(webhookBody(tx.getReference()), "stub-signature");
+
+        assertThat(paymentRepository.findByReference(tx.getReference()))
+                .hasValueSatisfying(t -> assertThat(t.getStatus()).isEqualTo(PaymentStatus.FAILED));
+        assertThat(ledgerCount(user, CreditTransactionType.PURCHASE)).isZero();
+    }
+
+    @Test
     @DisplayName("unpaid re-query keeps the transaction PENDING for a later retry")
     void unpaidRequeryFails() {
         User user = user(MARKER + "-unpaid@example.com");
@@ -207,6 +232,95 @@ class PaymentServiceTest {
         assertThat(applied).isEmpty();
     }
 
+    @Test
+    @DisplayName("charge.failed webhook settles FAILED instead of hanging PENDING")
+    void failedWebhookIsTerminal() {
+        User user = user(MARKER + "-failed-event@example.com");
+        PaymentTransaction tx = seedPending(user, 10);
+        stub.paid = false;
+        stub.status = "failed";
+
+        Optional<String> applied = paymentService.handleWebhook(
+                webhookBody(tx.getReference(), "charge.failed"), "stub-signature");
+
+        assertThat(applied).hasValue(tx.getReference());
+        assertThat(paymentRepository.findByReference(tx.getReference()))
+                .hasValueSatisfying(t -> assertThat(t.getStatus()).isEqualTo(PaymentStatus.FAILED));
+        assertThat(ledgerCount(user, CreditTransactionType.PURCHASE)).isZero();
+    }
+
+    // ------------------------------------------------------------------
+    // Reconciler: missed webhook/callback must not strand a paid charge
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("reconciler credits a paid checkout whose webhook/callback was missed")
+    void reconcilerCreditsMissedWebhook() {
+        User user = user(MARKER + "-reconcile@example.com");
+        PaymentTransaction tx = seedPending(user, 10);
+        int before = balance(user);
+        stub.paid = true;
+        stub.paidAmountCents = 200;
+
+        reconciler.reconcilePendingPayments();
+
+        assertThat(paymentRepository.findByReference(tx.getReference()))
+                .hasValueSatisfying(t -> assertThat(t.getStatus()).isEqualTo(PaymentStatus.SUCCESS));
+        assertThat(balance(user)).isEqualTo(before + 10);
+    }
+
+    @Test
+    @DisplayName("reconciler settles an explicit provider failure with no credits")
+    void reconcilerSettlesExplicitFailure() {
+        User user = user(MARKER + "-reconcile-failed@example.com");
+        PaymentTransaction tx = seedPending(user, 10);
+        stub.paid = false;
+        stub.status = "failed";
+
+        reconciler.reconcilePendingPayments();
+
+        assertThat(paymentRepository.findByReference(tx.getReference()))
+                .hasValueSatisfying(t -> assertThat(t.getStatus()).isEqualTo(PaymentStatus.FAILED));
+        assertThat(ledgerCount(user, CreditTransactionType.PURCHASE)).isZero();
+    }
+
+    @Test
+    @DisplayName("reconciler ages out a checkout that never confirmed")
+    void reconcilerAbandonsOldCheckout() {
+        User user = user(MARKER + "-stale@example.com");
+        PaymentTransaction tx = seedPending(user, 10);
+        stub.paid = false;
+        jdbcTemplate.update(
+                "UPDATE payment_transactions SET created_at = ? WHERE reference = ?",
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(200)), tx.getReference());
+
+        reconciler.reconcilePendingPayments();
+
+        assertThat(paymentRepository.findByReference(tx.getReference()))
+                .hasValueSatisfying(t -> assertThat(t.getStatus()).isEqualTo(PaymentStatus.ABANDONED));
+        assertThat(ledgerCount(user, CreditTransactionType.PURCHASE)).isZero();
+    }
+
+    @Test
+    @DisplayName("a late verified webhook can still settle an ABANDONED checkout")
+    void lateWebhookSettlesAbandonedCheckout() {
+        User user = user(MARKER + "-late@example.com");
+        PaymentTransaction tx = seedPending(user, 10);
+        int before = balance(user);
+        stub.paid = false;
+        paymentService.markAbandoned(tx.getReference());
+
+        stub.paid = true;
+        stub.paidAmountCents = 200;
+        Optional<String> applied = paymentService.handleWebhook(
+                webhookBody(tx.getReference()), "stub-signature");
+
+        assertThat(applied).hasValue(tx.getReference());
+        assertThat(paymentRepository.findByReference(tx.getReference()))
+                .hasValueSatisfying(t -> assertThat(t.getStatus()).isEqualTo(PaymentStatus.SUCCESS));
+        assertThat(balance(user)).isEqualTo(before + 10);
+    }
+
     // ------------------------------------------------------------------
     // Fixtures
     // ------------------------------------------------------------------
@@ -233,7 +347,11 @@ class PaymentServiceTest {
     }
 
     private String webhookBody(String reference) {
-        return "{\"event\":\"charge.success\",\"data\":{\"reference\":\"" + reference + "\"}}";
+        return webhookBody(reference, "charge.success");
+    }
+
+    private String webhookBody(String reference, String event) {
+        return "{\"event\":\"" + event + "\",\"data\":{\"reference\":\"" + reference + "\"}}";
     }
 
     private int balance(User user) {
@@ -249,9 +367,14 @@ class PaymentServiceTest {
         boolean paid;
         int paidAmountCents;
         boolean verifyUnavailable;
+        String status;
+        String currency = "USD"; // application-test.properties pins USD packs
         String nextCheckoutUrl = "https://paystack.test/pay/x";
 
         public String getName() { return "STUB"; }
+
+        @Override
+        public boolean isConfigured() { return true; }
 
         public InitializeResult initialize(String email, int amountCents, String reference, String callbackUrl) {
             return new InitializeResult(nextCheckoutUrl, "stub-access");
@@ -261,7 +384,9 @@ class PaymentServiceTest {
             if (verifyUnavailable) {
                 throw new IllegalStateException("payment provider unavailable (503)");
             }
-            return new VerifyResult(paid, paidAmountCents, "2026-01-01T00:00:00Z");
+            String resultStatus = status != null ? status : (paid ? "success" : "pending");
+            return new VerifyResult(paid, paidAmountCents, "2026-01-01T00:00:00Z",
+                    resultStatus, paid ? currency : null);
         }
 
         @Override
@@ -271,7 +396,11 @@ class PaymentServiceTest {
 
         @Override
         public java.util.Optional<String> extractReference(java.util.Map<String, Object> payload) {
-            if (!"charge.success".equals(payload.get("event"))) {
+            Object event = payload.get("event");
+            boolean chargeEvent = "charge.success".equals(event)
+                    || "charge.failed".equals(event)
+                    || "charge.abandoned".equals(event);
+            if (!chargeEvent) {
                 return java.util.Optional.empty();
             }
             Object data = payload.get("data");

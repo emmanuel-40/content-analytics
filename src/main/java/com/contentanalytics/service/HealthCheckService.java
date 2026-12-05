@@ -7,8 +7,10 @@ import com.contentanalytics.repository.HealthMetricRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import javax.sql.DataSource;
@@ -236,6 +238,51 @@ public class HealthCheckService {
                 .diskAvailableGb(diskAvailableGb)
                 .diskTotalGb(diskTotalGb)
                 .build();
+    }
+
+    /**
+     * Ultra-light dependency probe used by the public {@code /api/health/ping}
+     * endpoint (uptime monitors / free-tier keep-alive).
+     *
+     * Unlike {@link #performHealthCheck()} this never reads or writes the
+     * database (no {@code health_metrics} rows) and never writes system
+     * metrics, so hitting it every few minutes cannot bloat the database.
+     * It does keep an external Redis instance warm with a {@code PING}.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public boolean pingDatabase() {
+        try (var connection = dataSource.getConnection()) {
+            return connection.isValid(2);
+        } catch (Exception e) {
+            log.warn("Database keep-alive ping failed: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * See {@link #pingDatabase()}. Kept public so the uptime endpoint can touch
+     * Redis (and keep the Upstash instance from going idle) without recording a
+     * health metric.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public boolean pingRedis() {
+        RedisConnection connection = null;
+        try {
+            connection = redisConnectionFactory.getConnection();
+            connection.ping();
+            return true;
+        } catch (Exception e) {
+            log.warn("Redis keep-alive ping failed: {}", e.getMessage());
+            return false;
+        } finally {
+            if (connection != null) {
+                try {
+                    connection.close();
+                } catch (Exception ignored) {
+                    // Nothing useful to do if closing a broken connection fails.
+                }
+            }
+        }
     }
 
     /**

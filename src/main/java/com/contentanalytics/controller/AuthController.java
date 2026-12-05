@@ -263,6 +263,7 @@ public class AuthController {
      * POST /api/auth/resend-verification-email
      * Resend verification email to user
      */
+    @RateLimited(maxRequests = 3, windowSeconds = 900, perUser = false, keyPrefix = "resend-verification")
     @PostMapping("/resend-verification-email")
     public ResponseEntity<ApiResponse> resendVerificationEmail(
             @Valid @RequestBody ResendVerificationEmailRequestDto request) {
@@ -311,6 +312,7 @@ public class AuthController {
      * POST /api/auth/forgot-password
      * Request password reset link
      */
+    @RateLimited(maxRequests = 3, windowSeconds = 900, perUser = false, keyPrefix = "forgot-password")
     @PostMapping("/forgot-password")
     public ResponseEntity<ApiResponse> forgotPassword(
             @Valid @RequestBody ForgotPasswordRequestDto request) {

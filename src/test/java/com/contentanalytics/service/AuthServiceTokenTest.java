@@ -4,6 +4,7 @@ import com.contentanalytics.dto.LoginRequestDto;
 import com.contentanalytics.dto.TokenRefreshRequestDto;
 import com.contentanalytics.dto.TokenResponseDto;
 import com.contentanalytics.entity.*;
+import com.contentanalytics.exception.EmailNotVerifiedException;
 import com.contentanalytics.exception.InvalidTokenException;
 import com.contentanalytics.repository.EmailVerificationTokenRepository;
 import com.contentanalytics.repository.PasswordResetTokenRepository;
@@ -216,9 +217,57 @@ class AuthServiceTokenTest {
     }
 
     @Test
-    @DisplayName("email verification claims the token once and queues the welcome email in the same transaction")
-    void verificationIsAtomicAndMailIsQueued() {
+    @DisplayName("login accepts the email address as the identifier")
+    void loginAcceptsEmailAsIdentifier() {
+        when(userRepository.findByUsername("oliver@example.com")).thenReturn(Optional.empty());
+        when(userRepository.findByEmailIgnoreCase("oliver@example.com")).thenReturn(Optional.of(user));
+        when(loginAttemptService.isLocked("oliver")).thenReturn(false);
+        when(passwordEncoder.matches("password123", "hashed-password")).thenReturn(true);
+        when(refreshTokenRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        TokenResponseDto result = authService.login(new LoginRequestDto("oliver@example.com", "password123"));
+
+        assertThat(result.getUsername()).isEqualTo("oliver");
+        verify(loginAttemptService).resetAttempts("oliver");
+    }
+
+    @Test
+    @DisplayName("an unverified account is only revealed after the password is proven correct")
+    void unverifiedEmailIsReportedAfterCorrectPassword() {
         user.setEmailVerified(false);
+        when(userRepository.findByUsername("oliver")).thenReturn(Optional.of(user));
+        when(loginAttemptService.isLocked("oliver")).thenReturn(false);
+        when(passwordEncoder.matches("password123", "hashed-password")).thenReturn(true);
+
+        assertThatThrownBy(() -> authService.login(new LoginRequestDto("oliver", "password123")))
+                .isInstanceOf(EmailNotVerifiedException.class)
+                .hasMessageContaining("verify")
+                .extracting(e -> ((EmailNotVerifiedException) e).getEmail())
+                .isEqualTo("oliver@example.com");
+
+        // No session is issued and the failure does not count against the lockout.
+        verify(refreshTokenRepository, never()).save(any());
+        verify(loginAttemptService, never()).recordFailedAttempt(anyString());
+    }
+
+    @Test
+    @DisplayName("a wrong password on an unverified account stays a generic credentials error")
+    void wrongPasswordOnUnverifiedAccountDoesNotLeakState() {
+        user.setEmailVerified(false);
+        when(userRepository.findByUsername("oliver")).thenReturn(Optional.of(user));
+        when(loginAttemptService.isLocked("oliver")).thenReturn(false);
+        when(passwordEncoder.matches("guess", "hashed-password")).thenReturn(false);
+
+        assertThatThrownBy(() -> authService.login(new LoginRequestDto("oliver", "guess")))
+                .isInstanceOf(InvalidTokenException.class)
+                .hasMessage("Invalid username or password");
+
+        verify(loginAttemptService).recordFailedAttempt("oliver");
+    }
+
+    @Test
+    @DisplayName("email verification claims the token once and queues the welcome email in the same transaction")
+    void verificationIsAtomicAndMailIsQueued() {        user.setEmailVerified(false);
         EmailVerificationToken verification = EmailVerificationToken.builder()
                 .token("verify-123")
                 .user(user)

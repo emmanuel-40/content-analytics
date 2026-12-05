@@ -21,10 +21,18 @@ cookie jar knows or cares which one was used.
    writes a deduplicated verification email row to `email_outbox` in the **same**
    transaction (`FRONTEND_URL` from `application.properties` locally, Render env
    var in prod). The publisher hands it to RabbitMQ, which delivers through Brevo.
-2. `GET /api/auth/verify-email?token=...` flips the flag.
-3. `POST /api/auth/login` checks the flag, then the bcrypt hash, then mints
-   access (15 min) + refresh (7 days) JWTs into HttpOnly cookies via
-   `AuthService.generateTokenResponse` (shared with OAuth through `issueTokens`).
+2. `GET /api/auth/verify-email?token=...` flips the flag. The emailed link points at
+   the SPA route `${FRONTEND_URL}/verify-email?token=...`, which calls this endpoint
+   and renders the outcome.
+3. `POST /api/auth/login` accepts a username **or** email address, then verifies the
+   bcrypt hash **before** looking at account state. A wrong password (or unknown
+   identifier) always returns the generic `401 Invalid username or password`, so the
+   endpoint cannot be used to probe whether an account exists or is unverified.
+   After a correct password, an unverified account gets `403` with
+   `code: "EMAIL_NOT_VERIFIED"` and its `email`, which lets the SPA offer a
+   one-click resend. On success it mints access (15 min) + refresh (7 days) JWTs
+   into HttpOnly cookies via `AuthService.generateTokenResponse` (shared with
+   OAuth through `issueTokens`).
 4. `POST /api/auth/refresh` presents a refresh JWT whose SHA-256 hash is checked
    against the `refresh_tokens` table with a single conditional `UPDATE`. Only
    one concurrent caller can claim it; presenting a used/revoked token revokes
@@ -105,10 +113,13 @@ session is read after the handshake completes.
 
 ## Cookies and CSRF
 
-- Access + refresh JWTs live in HttpOnly, SameSite=Lax cookies (`CookieUtil`);
-  Secure is switched on when the CORS origins are https (prod).
-- The SPA reads `GET /api/auth/csrf` for the CSRF token and sends state-changing
-  requests with credentials included.
+- Access + refresh JWTs live in HttpOnly cookies (`CookieUtil`). Local HTTP uses
+  `SameSite=Lax` (access) and `Strict` (refresh); HTTPS CORS origins switch to
+  `None; Secure` so a Vercel-hosted SPA can call the Render API cross-site.
+  `SameSite=None` is only sent over HTTPS, so the two always move together.
+- The SPA reads `GET /api/auth/csrf` for the CSRF token (JSON body, so it works
+  cross-site) and sends state-changing requests with credentials included. The
+  `XSRF-TOKEN` cookie also uses `None; Secure` in production.
 - OAuth success sets the exact same cookies as password login, so the JWT
   filter treats both sessions identically.
 

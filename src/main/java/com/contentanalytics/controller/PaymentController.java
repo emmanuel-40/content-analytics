@@ -25,10 +25,11 @@ import java.util.UUID;
  * Real-money checkout (Paystack, test mode until live keys land).
  *
  * The money flow never trusts the browser: {@code /initialize} creates a
- * PENDING row and returns a checkout URL; {@code /webhook} (Paystack  to  us,
- * HMAC-verified, then server-side re-queried) is the only path that flips a
- * row to SUCCESS and grants credits; {@code /verify} lets the returning
- * browser reconcile through the same verified path.
+ * PENDING row and returns a checkout URL. The HMAC-verified {@code /webhook}
+ * is the primary signal, {@code /verify} lets a returning browser reconcile
+ * through the same server-side re-query, and a scheduled reconciler self-heals
+ * missed webhooks/callbacks. All three share the guarded, idempotent flip to
+ * SUCCESS; failures are settled to FAILED/ABANDONED instead of hanging.
  */
 @RestController
 @RequestMapping("/api/payments")

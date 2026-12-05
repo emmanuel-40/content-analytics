@@ -13,8 +13,8 @@ to this API over HTTPS (cookies + CSRF) and receives live job progress over
 WebSocket.
 
 In short: authenticate → upload → analyse (async, credit-gated) → pay for more
-credits when the free tier runs out — with money moving only through a verified
-Paystack webhook, never from a browser callback alone.
+credits when the free tier runs out — with credits granted only after a
+server-side Paystack verification, never from a browser callback alone.
 
 > **Frontend:** separate repository.
 > <!-- FRONTEND-REPO-PLACEHOLDER: replace the URL below with the real repo when created. -->
@@ -258,7 +258,7 @@ Design: [`docs/AUTHENTICATION.md`](docs/AUTHENTICATION.md).
 
 ## Payments and credits
 
-Invariant: **credits move only when a PENDING `payment_transactions` row flips to SUCCESS** after HMAC verification and a server-side Paystack re-query. Browser callbacks never mint credits alone.
+Invariant: **credits move only when a PENDING `payment_transactions` row flips to SUCCESS** after a server-side Paystack re-query. The HMAC-verified webhook is the primary signal; the browser callback and the scheduled reconciler use that same guarded path, so a missed webhook cannot strand a paid charge. Browser input never mints credits on its own.
 
 ```mermaid
 sequenceDiagram
@@ -280,22 +280,27 @@ sequenceDiagram
   API->>API: verify HMAC FIRST (reject forged body)
   API->>RD: claim dedupe key AFTER HMAC
   API->>PS: GET /transaction/verify/{reference} (no tx open)
-  alt paid + amount matches + still PENDING
+  alt paid + amount/currency match + still PENDING
     API->>DB: REQUIRES_NEW: lock row, credit ledger, status = SUCCESS
     API->>CR: purchaseCredits(user, credits, reference)
     API->>RD: mark processed (burn dedupe key)
-  else already SUCCESS
+  else already SUCCESS / terminal
     API-->>PS: ack, no second credit
-  else unpaid / provider lag
+  else unpaid / processing / provider lag
     API->>DB: keep PENDING, save raw webhook
     API->>RD: release claim so retry can succeed
-  else amount mismatch
-    API->>DB: status = FAILED
-    API->>RD: release claim
+  else explicit failed / abandoned / amount/currency mismatch
+    API->>DB: status = FAILED or ABANDONED, no credits
+    API->>RD: mark processed (terminal)
+  end
+
+  alt webhook or browser callback is missed
+    API->>PS: scheduled reconciler re-queries recent PENDING rows
+    API->>DB: same guarded settlement; ages out stale rows to ABANDONED
   end
 
   U->>API: GET /api/payments/verify?reference=...
-  Note over API: Same applyVerifiedPayment path, owner-checked
+  Note over API: Same applyVerifiedPayment path, owner-checked fallback
 ```
 
 Credit packs are configurable per currency (`app.payments.packs`, minor units).
@@ -319,7 +324,8 @@ How money and credits stay consistent under load:
 | Period rollover vs spend | Rollover under the same pessimistic lock in `consumeCredits` / `getOrCreateSubscription` |
 | Payment double-delivery | Status guard (SUCCESS → no-op) + unique `payment_transactions.reference` |
 | Checkout client retries | `@Idempotent` + Redis (`Idempotency-Key`) on initialize |
-| Webhook retries | HMAC verified first; Redis claim taken afterwards and released on every non-crediting outcome; DB status guard is authoritative |
+| Webhook retries | HMAC verified first; Redis claim taken afterwards and released for retryable outcomes; DB status guard is authoritative |
+| Missed webhook/callback | `PaymentReconciliationScheduler` re-queries recent PENDING checkouts every 2 minutes and ages never-confirmed rows out to `ABANDONED` |
 | Login abuse | Redis lockout (`LoginAttemptService`) + atomic Redis fixed-window counters on login/register |
 | Refresh-token replay | Single-use conditional `UPDATE` in `refresh_tokens`; reuse revokes the whole family and bumps `token_version` |
 | Token invalidation | `users.token_version` embedded in **both** access and refresh JWTs; the filter checks it against the DB on every request |
@@ -420,7 +426,7 @@ erDiagram
     uuid id PK
     uuid user_id FK
     varchar reference UK
-    varchar status "PENDING SUCCESS FAILED"
+    varchar status "PENDING SUCCESS FAILED ABANDONED"
     int amount_cents
     int credits
   }
@@ -480,7 +486,7 @@ JWT expiry and billing periods.
 Coverage highlights:
 
 - **Google** — find/link/create, sub-mismatch refusal, providers flag, failure reasons
-- **Payments** — signature, amount mismatch, sequential duplicate webhook
+- **Payments** - signature, amount/currency mismatch, duplicate webhook, missed-webhook reconciler, stale-row aging, late settlement
 - **JWT** — round-trip, expiry boundary, wrong signature
 - **Credits** — available balance, period rollover preserving purchased credits
 - **Storage / AI / rate limit** — unit + integration slices

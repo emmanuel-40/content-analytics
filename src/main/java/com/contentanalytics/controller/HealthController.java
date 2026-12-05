@@ -13,7 +13,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/health")
@@ -70,6 +73,32 @@ public class HealthController {
         }
 
         return ResponseEntity.ok(health);
+    }
+
+    /**
+     * GET /api/health/ping
+     *
+     * Single URL for uptime monitors and free-tier keep-alive:
+     * - wakes a sleeping Render instance,
+     * - pings Redis so an external instance such as Upstash is not left idle,
+     * - validates the database with a cheap {@code isValid} call,
+     * - never writes {@code health_metrics}, so frequent pings cannot grow the DB.
+     *
+     * Returns 200 when both dependencies answer, 503 otherwise.
+     */
+    @GetMapping("/ping")
+    public ResponseEntity<Map<String, Object>> ping() {
+        boolean databaseUp = healthCheckService.pingDatabase();
+        boolean redisUp = healthCheckService.pingRedis();
+        boolean up = databaseUp && redisUp;
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("status", up ? "UP" : "DEGRADED");
+        body.put("database", databaseUp ? "UP" : "DOWN");
+        body.put("redis", redisUp ? "UP" : "DOWN");
+        body.put("timestamp", LocalDateTime.now());
+
+        return ResponseEntity.status(up ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE).body(body);
     }
 
     /**

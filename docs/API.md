@@ -1,7 +1,8 @@
 # API reference
 
 Base URL locally `http://localhost:8080`. All `/api` routes return JSON; auth state
-travels in HttpOnly access + refresh cookies (SameSite=Lax, Secure in prod).
+travels in HttpOnly access + refresh cookies (`Lax`/`Strict` on localhost,
+`None; Secure` when the SPA and API are on different HTTPS sites).
 State-changing calls need the CSRF token from `GET /api/auth/csrf`. Error shape:
 `{ "timestamp", "status", "error", "message", "path" }`. Link-conflict on OAuth
 linking is HTTP 409 (`AccountLinkingException`).
@@ -38,7 +39,7 @@ proprietary license and security scheme.
 |---|---|---|
 | `POST /api/auth/register` | no | Creates `LOCAL` user, sends Brevo verification link. |
 | `GET /api/auth/verify-email?token=...` | no | Activates the account. |
-| `POST /api/auth/login` | no | Requires verified email; passwordless (Google-only) rows get a use-Google message. Sets both cookies. |
+| `POST /api/auth/login` | no | Username or email. Verifies the password first, then returns `403 EMAIL_NOT_VERIFIED` (with the address, for a resend button) or a use-Google message for passwordless rows. Sets both cookies. |
 | `POST /api/auth/refresh` | cookie | Rotates the pair. |
 | `POST /api/auth/logout` | cookie | Clears both cookies. |
 | `POST /api/auth/forgot-password` | no | Sends reset link (also how Google users add a password). |
@@ -92,10 +93,13 @@ written on every analysis job.
 ## Payments (Paystack, test mode)
 
 The money flow never trusts the browser. `/initialize` creates a `PENDING`
-ledger row and returns a hosted checkout URL; the **webhook** (HMAC over the raw
-body, then server-side re-query of Paystack) is the only path that marks a row
-`SUCCESS` and grants credits, and it is idempotent (a duplicate delivery credits
-once). `/verify` reconciles a returning browser through the same verified path.
+ledger row and returns a hosted checkout URL. The **webhook** (HMAC over the raw
+body, then server-side re-query of Paystack) is the primary signal; `/verify`
+reconciles a returning browser and a scheduled reconciler retries recent
+`PENDING` checkouts, all through the same guarded and idempotent path. A paid
+charge therefore still settles if a webhook or browser redirect is missed.
+Explicit failed/abandoned charges are terminal; stale checkouts age out to
+`ABANDONED` instead of hanging forever.
 
 | Method + path | Auth | Notes |
 |---|---|---|
@@ -109,14 +113,16 @@ once). `/verify` reconciles a returning browser through the same verified path.
 > to `sk_live_...` / `pk_live_...` on Render - **no code change**. The charge
 > currency is `PAYMENTS_CURRENCY` (default `NGN`, which every Nigerian account
 > accepts). Switch it to `USD` only after Paystack enables USD on the account.
-> Locally, test with card `4084 0840 8408 4081` (any future expiry and CVC);
-> the webhook needs a public URL (ngrok) or the browser can reconcile through
-> `/verify` after paying.
+> Locally, test with card `4084 0840 8408 4081` (any future expiry and CVC).
+> The webhook needs a public URL (ngrok); otherwise the browser `/verify` call
+> or the bounded reconciler settles the payment server-side after paying.
 
 ## Ops
 
 | Path | Notes |
 |---|---|
-| `/api/health`, `/actuator/health` | Render health check + UptimeRobot. |
+| `/api/health/ping` | Single UptimeRobot/keep-alive URL: 200 if DB + Redis answer, 503 otherwise. No DB writes, pings Redis. |
+| `/api/health/live` | Render health check path: process liveness only (`UP`). |
+| `/api/health`, `/actuator/health` | Detailed manual diagnostics (writes health metrics). |
 | `/actuator/info`, `/actuator/prometheus` | Build info, metrics. `env`/`configprops` are NOT exposed (secret leak). |
 | `/ws` | STOMP WebSocket for analysis progress; allowed origins mirror CORS. |

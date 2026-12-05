@@ -1,25 +1,21 @@
-# Render Blueprint - one free Web Service serving the API + bundled SPA.
+# Render Blueprint - backend API only. The SPA is deployed separately (Vercel).
 #
-#   1. Push this file to the backend repo (done).
+#   1. Push this file to the backend repo.
 #   2. Render Dashboard -> New -> Blueprint -> pick this repo.
 #   3. Fill the `sync: false` values (secrets are never stored here).
-#   4. Deploy. Render injects RENDER_EXTERNAL_URL, so FRONTEND_URL, CORS and the
-#      Paystack callback all default to the service's own https URL.
+#   4. Deploy. After the first deploy, set FRONTEND_URL and the CORS/WebSocket
+#      origins to the SPA's public URL.
 #
-# The Dockerfile clones and builds the public frontend repo at image build time.
-# A frontend-only change needs a manual redeploy (or a deploy hook / repository
-# dispatch) because Render watches this backend repo.
+# Auto-deploy is OFF: GitHub Actions runs the tests and then POSTs the Render
+# deploy hook (RENDER_DEPLOY_HOOK_URL secret in both repos).
 services:
   - type: web
-    name: content-analytics
+    name: content-analytics-api
     runtime: docker
     plan: free
     region: frankfurt
     dockerfilePath: ./Dockerfile
-    healthCheckPath: /api/health
-    # Deploys are triggered by the GitHub Actions deploy job (POST to the
-    # Render deploy hook) only after CI passes. Add the hook URL as the
-    # RENDER_DEPLOY_HOOK_URL secret in both repos.
+    healthCheckPath: /api/health/live
     autoDeployTrigger: off
     envVars:
       - key: SPRING_PROFILES_ACTIVE
@@ -28,6 +24,15 @@ services:
       # Auth
       - key: JWT_SECRET
         generateValue: true
+
+      # Public SPA origin (e.g. https://content-analytics.vercel.app).
+      # cookies are SameSite=None; Secure in production, so this must be https.
+      - key: FRONTEND_URL
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: WEBSOCKET_ALLOWED_ORIGINS
+        sync: false
 
       # Supabase Postgres (transaction pooler; keep prepareThreshold=0)
       - key: DATABASE_URL
@@ -82,11 +87,3 @@ services:
         sync: false
       - key: PAYMENTS_CURRENCY
         value: NGN
-
-      # Explicit overrides only when the SPA lives on another origin.
-      # - key: FRONTEND_URL
-      #   value: https://your-frontend.example
-      # - key: CORS_ALLOWED_ORIGINS
-      #   value: https://your-frontend.example
-      # - key: WEBSOCKET_ALLOWED_ORIGINS
-      #   value: https://your-frontend.example

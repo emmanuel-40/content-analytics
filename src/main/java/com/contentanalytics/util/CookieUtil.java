@@ -23,17 +23,20 @@ public class CookieUtil {
      * the frontend to keep in {@code localStorage}) means a successful XSS attack cannot read
      * it, which is the primary advantage of cookie-based JWT auth.
      *
-     * The cookie is scoped to the API root and marked {@code SameSite=Lax} so it accompanies
-     * same-site navigations while remaining cross-site protected.
+     * Locally the SPA and API are both on {@code localhost}, so {@code Lax} is enough.
+     * In production the SPA can live on Vercel and the API on Render (different sites),
+     * so the cookie must be {@code SameSite=None; Secure} or the browser will not send
+     * it on the cross-site refresh call.
      */
     public void setAccessTokenCookie(HttpServletResponse response, String accessToken, long maxAgeSeconds) {
+        boolean production = isProductionEnvironment();
         ResponseCookie cookie = ResponseCookie
                 .from("accessToken", accessToken)
                 .httpOnly(true)
-                .secure(isSecureCookies())
+                .secure(production)
                 .path(contextPath + "/api")
                 .maxAge(maxAgeSeconds)
-                .sameSite("Lax")
+                .sameSite(production ? "None" : "Lax")
                 .build();
 
         response.addHeader("Set-Cookie", cookie.toString());
@@ -44,13 +47,14 @@ public class CookieUtil {
      * Clear the access token cookie (on logout).
      */
     public void clearAccessTokenCookie(HttpServletResponse response) {
+        boolean production = isProductionEnvironment();
         ResponseCookie cookie = ResponseCookie
                 .from("accessToken", "")
                 .httpOnly(true)
-                .secure(isSecureCookies())
+                .secure(production)
                 .path(contextPath + "/api")
                 .maxAge(0)
-                .sameSite("Lax")
+                .sameSite(production ? "None" : "Lax")
                 .build();
 
         response.addHeader("Set-Cookie", cookie.toString());
@@ -62,15 +66,17 @@ public class CookieUtil {
      * Frontend cannot access this via JavaScript
      */
     public void setRefreshTokenCookie(HttpServletResponse response, String refreshToken, long maxAgeSeconds) {
-        boolean isProduction = allowedOrigins.contains("https");
+        boolean production = isProductionEnvironment();
 
         ResponseCookie cookie = ResponseCookie
                 .from("refreshToken", refreshToken)
                 .httpOnly(true) // Cannot be accessed by JavaScript
-                .secure(isProduction) // Only send over HTTPS in production
+                .secure(production) // Only send over HTTPS in production
                 .path(contextPath + "/api/auth") // Only sent to auth endpoints
                 .maxAge(maxAgeSeconds)
-                .sameSite("Strict") // CSRF protection
+                // Cross-site deploys (Vercel SPA -> Render API) need None; localhost
+                // stays Strict so the refresh cookie is not sent cross-site at all.
+                .sameSite(production ? "None" : "Strict")
                 .build();
 
         response.addHeader("Set-Cookie", cookie.toString());
@@ -81,13 +87,14 @@ public class CookieUtil {
      * Clear refresh token cookie (on logout)
      */
     public void clearRefreshTokenCookie(HttpServletResponse response) {
+        boolean production = isProductionEnvironment();
         ResponseCookie cookie = ResponseCookie
                 .from("refreshToken", "")
                 .httpOnly(true)
-                .secure(isSecureCookies())
+                .secure(production)
                 .path(contextPath + "/api/auth")
                 .maxAge(0) // Tells browser to delete cookie
-                .sameSite("Strict")
+                .sameSite(production ? "None" : "Strict")
                 .build();
 
         response.addHeader("Set-Cookie", cookie.toString());
@@ -96,26 +103,30 @@ public class CookieUtil {
 
     /**
      * Cookies are only marked Secure when the allowed origins use HTTPS, so local HTTP
-     * development still works while production traffic stays encrypted.
+     * development still works while production traffic stays encrypted. The same test
+     * decides {@code SameSite=None} (cross-origin SPA) versus {@code Lax}/{@code Strict}
+     * (localhost). {@code None} requires {@code Secure}, so the two always move together.
      */
-    private boolean isSecureCookies() {
+    private boolean isProductionEnvironment() {
         return allowedOrigins != null && allowedOrigins.contains("https");
     }
 
     /**
-     * Set CSRF token in cookie (frontend reads this and sends in header)
+     * Set CSRF token in cookie (frontend reads the JSON token and sends it in the header).
+     * Cross-site SPA calls need {@code SameSite=None} here too, otherwise the browser drops
+     * the cookie before the POST reaches Spring's CSRF filter.
      */
     public void setCsrfTokenCookie(HttpServletResponse response, String csrfToken) {
+        boolean production = isProductionEnvironment();
         ResponseCookie cookie = ResponseCookie
                 .from("XSRF-TOKEN", csrfToken)
-                .httpOnly(false) // Frontend needs to read this
-                .secure(allowedOrigins.contains("https"))
+                .httpOnly(false) // The SPA needs to read this
+                .secure(production)
                 .path("/")
-                .sameSite("Strict")
+                .sameSite(production ? "None" : "Strict")
                 .build();
 
         response.addHeader("Set-Cookie", cookie.toString());
     }
 
 }
-

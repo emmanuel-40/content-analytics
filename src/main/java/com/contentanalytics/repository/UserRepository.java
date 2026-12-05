@@ -23,6 +23,9 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     // Find user by email
     Optional<User> findByEmail(String email);
 
+    // Email addresses are case-insensitive; people type their address in either case.
+    Optional<User> findByEmailIgnoreCase(String email);
+
     // Find active user by username (status = ACTIVE)
     @Query("SELECT u FROM User u WHERE u.username = :username AND u.status = 'ACTIVE'")
     Optional<User> findActiveByUsername(@Param("username") String username);

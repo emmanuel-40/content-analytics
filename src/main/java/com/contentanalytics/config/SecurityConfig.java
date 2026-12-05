@@ -6,6 +6,7 @@ import com.contentanalytics.security.JwtAuthenticationFilter;
 import com.contentanalytics.security.OAuth2LoginFailureHandler;
 import com.contentanalytics.security.OAuth2LoginSuccessHandler;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -26,6 +27,10 @@ public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
     private final CorsConfigurationSource corsConfigurationSource;
+
+    /** Same signal CookieUtil uses: https origins mean a cross-site production SPA. */
+    @Value("${app.cors.allowed-origins}")
+    private String allowedOrigins;
 
     /**
      * Google sign-in. The user service links the Google identity onto a {@code users}
@@ -57,6 +62,15 @@ public class SecurityConfig {
                 new SpaCsrfTokenRequestHandler();
         csrfTokenRequestAttributeHandler.setCsrfRequestAttributeName("_csrf");
 
+        // Cross-site production (Vercel SPA -> Render API) requires SameSite=None;
+        // localhost keeps Strict. None is only honoured together with Secure.
+        boolean production = allowedOrigins != null && allowedOrigins.contains("https");
+        CookieCsrfTokenRepository csrfTokenRepository = CookieCsrfTokenRepository.withHttpOnlyFalse();
+        csrfTokenRepository.setCookieCustomizer(cookie -> cookie
+                .path("/")
+                .secure(production)
+                .sameSite(production ? "None" : "Strict"));
+
         http
                 // CORS must be handled by a filter BEFORE authorization. MVC-level CORS
                 // alone is too late: an OPTIONS preflight would otherwise fall through
@@ -77,7 +91,7 @@ public class SecurityConfig {
                 // CSRF Protection with secure cookie handling
                 .csrf(csrf -> csrf
                         // Use CookieCsrfTokenRepository for stateless APIs
-                        .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
+                        .csrfTokenRepository(csrfTokenRepository)
                         // This allows JavaScript to read the CSRF token from the cookie
                         // Double-submit CSRF for a cookie-authenticated SPA.
                         //
@@ -177,16 +191,6 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/**").authenticated()
 
                         .requestMatchers("/ws/**").permitAll()
-
-                        // Bundled SPA shell/assets. These are public files; data
-                        // still lives behind /api/** and the SPA's ProtectedRoute.
-                        .requestMatchers(HttpMethod.GET,
-                                "/", "/index.html", "/assets/**", "/favicon.ico",
-                                "/vite.svg", "/robots.txt",
-                                "/login", "/register", "/forgot-password",
-                                "/reset-password", "/verify-email",
-                                "/auth/callback", "/payment/callback",
-                                "/app", "/app/**").permitAll()
 
                         // Everything else protected
                         .anyRequest().authenticated()

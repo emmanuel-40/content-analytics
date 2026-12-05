@@ -1,9 +1,8 @@
-# Content Analytics - single-service image (API + SPA on one origin)
+# Content Analytics Backend - multi-stage build
 #
-#   Stage 1 (backend) : Maven + JDK 21 compiles the code and packages a fat jar.
-#   Stage 2 (frontend): Node builds the public SPA repo into static files.
-#   Stage 3 (runtime) : slim JRE 21 serves the jar and the SPA together, so the
-#                       browser sees one origin and the auth cookies keep working.
+#   Stage 1 (build)  : Maven + JDK 21 compiles the code and packages a fat jar.
+#   Stage 2 (runtime): slim JRE 21 runs only the jar - no Maven, no source, no
+#                      build cache ships in the final image.
 #
 # Build & run the whole stack with one command from this folder:
 #   docker compose up --build
@@ -23,21 +22,7 @@ RUN mvn -B -q dependency:go-offline
 COPY src ./src
 RUN mvn -B -q -DskipTests package
 
-# ---------- Stage 2: frontend ----------
-# The SPA lives in its own public repository. Building it here keeps API and UI
-# on ONE origin, which is what the HttpOnly/SameSite auth cookies require.
-FROM node:22-alpine AS frontend
-RUN apk add --no-cache git
-ARG FRONTEND_REPO=https://github.com/emmanuel-40/content-analytics-frontend.git
-ARG FRONTEND_REF=main
-RUN git clone --depth 1 --branch ${FRONTEND_REF} ${FRONTEND_REPO} /frontend
-WORKDIR /frontend
-RUN npm ci
-# "/" makes the SPA call the origin that served it (this same container).
-ENV VITE_API_URL=/
-RUN npm run build
-
-# ---------- Stage 3: runtime ----------
+# ---------- Stage 2: runtime ----------
 FROM eclipse-temurin:21-jre
 WORKDIR /app
 
@@ -59,10 +44,6 @@ USER appuser
 
 # The Spring Boot fat jar produced in stage 1.
 COPY --from=build /app/target/content-analytics-backend-*.jar app.jar
-
-# The built SPA. Actuator health remains a separate probe; all other browser
-# routes are served from here and fall back to index.html (see SpaForwardFilter).
-COPY --from=frontend --chown=appuser:appuser /frontend/dist /app/public
 
 # Local file storage lives on a mountable volume so uploaded documents and
 # profile pictures survive container restarts. These two paths are overridden

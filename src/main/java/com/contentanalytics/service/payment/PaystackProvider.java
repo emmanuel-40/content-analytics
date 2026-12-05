@@ -22,9 +22,10 @@ import java.util.concurrent.TimeUnit;
  * ({@code PAYSTACK_SECRET_KEY} / {@code PAYSTACK_PUBLIC_KEY}) - no code change.
  *
  * Security posture: the browser callback URL is UX only. Credits move only
- * after (1) HMAC verification of the webhook and (2) a server-side
- * {@code GET /transaction/verify} confirming {@code status=success} for the
- * exact amount. The frontend's word is never taken.
+ * after a server-side {@code GET /transaction/verify} confirms
+ * {@code status=success} for the exact amount and currency; a webhook must
+ * also pass HMAC verification first. The frontend's word is never taken, and
+ * the same verify path backs the browser fallback and the reconciler.
  */
 @Service
 @Slf4j
@@ -127,19 +128,22 @@ public class PaystackProvider implements PaymentProvider {
                     throw new IllegalStateException("Payment provider unavailable (" + response.code() + ")");
                 }
                 if (!response.isSuccessful()) {
-                    // 4xx means the reference itself was rejected/unknown.
+                    // 4xx means the reference itself was rejected/unknown. Keep it
+                    // retryable briefly; the reconciler ages it out to ABANDONED.
                     log.warn("Paystack verify rejected reference {}: {}", reference, response.code());
-                    return new VerifyResult(false, 0, null);
+                    return new VerifyResult(false, 0, null, "unknown", null);
                 }
                 JsonNode data = objectMapper.readTree(body).path("data");
+                String status = data.path("status").asText("unknown");
+                String paidCurrency = data.hasNonNull("currency")
+                        ? data.path("currency").asText("") : "";
                 // The checkout is opened in the configured currency; refuse to
                 // credit a charge Paystack settled in another currency even if
                 // the status says success.
-                boolean currencyOk = data.hasNonNull("currency")
-                        && chargeCurrency().equalsIgnoreCase(data.path("currency").asText());
-                boolean paid = "success".equalsIgnoreCase(data.path("status").asText()) && currencyOk;
+                boolean currencyOk = chargeCurrency().equalsIgnoreCase(paidCurrency);
+                boolean paid = "success".equalsIgnoreCase(status) && currencyOk;
                 return new VerifyResult(paid, data.path("amount").asInt(0),
-                        data.path("paid_at").asText(null));
+                        data.path("paid_at").asText(null), status, paidCurrency);
             }
         } catch (IOException e) {
             log.error("Paystack verify call failed for {}", reference, e);
@@ -168,7 +172,11 @@ public class PaystackProvider implements PaymentProvider {
 
     @Override
     public java.util.Optional<String> extractReference(java.util.Map<String, Object> payload) {
-        if (!"charge.success".equals(payload.get("event"))) { return java.util.Optional.empty(); }
+        Object event = payload.get("event");
+        boolean chargeEvent = "charge.success".equals(event)
+                || "charge.failed".equals(event)
+                || "charge.abandoned".equals(event);
+        if (!chargeEvent) { return java.util.Optional.empty(); }
         Object data = payload.get("data");
         if (data instanceof java.util.Map<?, ?> dataMap) {
             Object ref = dataMap.get("reference");

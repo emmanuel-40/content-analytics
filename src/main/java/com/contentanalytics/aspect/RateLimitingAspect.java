@@ -60,11 +60,15 @@ public class RateLimitingAspect {
         if (!rateLimitingService.isAllowed(key, rateLimited.maxRequests(),
                 rateLimited.windowSeconds())) {
 
-            long ttl = rateLimitingService.getRemainingTtl(key);
+            long ttl = Math.max(rateLimitingService.getRemainingTtl(key), 1);
+            String message = "Too many attempts. Try again in " + ttl + " seconds.";
+            // `message` is what the SPA renders; `error` is kept for existing clients.
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-                    .header("Retry-After", String.valueOf(Math.max(ttl, 1)))
-                    .body(Map.of("error",
-                            "Rate limit exceeded. Try again in " + Math.max(ttl, 1) + " seconds."));
+                    .header("Retry-After", String.valueOf(ttl))
+                    .body(Map.of(
+                            "status", HttpStatus.TOO_MANY_REQUESTS.value(),
+                            "message", message,
+                            "error", message));
         }
 
         return joinPoint.proceed();

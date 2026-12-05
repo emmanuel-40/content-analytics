@@ -5,6 +5,7 @@ import com.contentanalytics.dto.RegisterRequestDto;
 import com.contentanalytics.dto.TokenRefreshRequestDto;
 import com.contentanalytics.dto.TokenResponseDto;
 import com.contentanalytics.entity.*;
+import com.contentanalytics.exception.EmailNotVerifiedException;
 import com.contentanalytics.exception.InvalidTokenException;
 import com.contentanalytics.exception.UserAlreadyExistsException;
 import com.contentanalytics.exception.UserNotFoundException;
@@ -29,6 +30,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -115,7 +117,9 @@ public class AuthService {
         // has a committed verification email request. Provider I/O happens later.
         String email = user.getEmail();
         String displayName = user.getFirstName() != null ? user.getFirstName() : user.getUsername();
-        String verificationLink = frontendUrl + "/api/auth/verify-email?token=" + verificationToken;
+        // Keep the link pointing at the SPA route (which calls the API and shows a
+        // friendly result), not the raw JSON endpoint. Resends use the same shape.
+        String verificationLink = frontendUrl + "/verify-email?token=" + verificationToken;
         emailService.sendEmailVerificationLink(email, displayName, verificationLink);
 
         log.info("User registration complete - awaiting email verification: {}", user.getUsername());
@@ -296,35 +300,34 @@ public class AuthService {
     }
 
     /**
-     * Updated login to check email verification
+     * Password login. The identifier may be either the username or the email address;
+     * people routinely type the address they registered with, and answering that with
+     * a bare "invalid credentials" is needlessly confusing.
+     *
+     * Order matters for security: the password is verified FIRST, then account state
+     * (active, email verified) is reported. Otherwise anyone could probe whether an
+     * account exists and is unverified without knowing the password. The unverified
+     * result is a distinct {@link EmailNotVerifiedException} only after a correct
+     * password, which lets the browser offer a resend button safely.
      */
     public TokenResponseDto login(LoginRequestDto request) {
-        String username = request.getUsername();
+        String identifier = request.getUsername() == null ? "" : request.getUsername().trim();
 
-        // Hard lockout check — reject immediately if account is locked
-        if (loginAttemptService.isLocked(username)) {
-            long remaining = loginAttemptService.getLockoutRemainingSeconds(username);
-            log.warn("Login blocked — account locked: {} (retry in {}s)", username, remaining);
+        Optional<User> found = findByIdentifier(identifier);
+        if (found.isEmpty()) {
+            log.warn("Login attempt with unknown username/email");
+            throw new InvalidTokenException("Invalid username or password");
+        }
+
+        User user = found.get();
+
+        // Hard lockout check on the canonical username so signing in by email cannot
+        // bypass a lockout applied to the username (and vice versa).
+        if (loginAttemptService.isLocked(user.getUsername())) {
+            long remaining = loginAttemptService.getLockoutRemainingSeconds(user.getUsername());
+            log.warn("Login blocked — account locked: {} (retry in {}s)", user.getUsername(), remaining);
             throw new InvalidTokenException(
                     "Account is locked due to multiple failed login attempts. Try again in " + remaining + " seconds.");
-        }
-
-        User user = userRepository.findByUsername(request.getUsername())
-                .orElseThrow(() -> {
-                    log.warn("Login attempt with non-existent username: {}", request.getUsername());
-                    return new UserNotFoundException("Invalid credentials");
-                });
-
-        // Check if user is active
-        if (user.getStatus() != UserStatus.ACTIVE) {
-            log.warn("Login attempt with inactive user: {} (status: {})", user.getUsername(), user.getStatus());
-            throw new InvalidTokenException("User account is not active");
-        }
-
-        // NEW: Check if email is verified
-        if (!Boolean.TRUE.equals(user.getEmailVerified())) {
-            log.warn("Login attempt with unverified email: {}", user.getUsername());
-            throw new InvalidTokenException("Please verify your email before logging in");
         }
 
         // Google-only accounts have no password at all (users.password is NULL since
@@ -337,20 +340,43 @@ public class AuthService {
                     "This account signs in with Google. Use Google sign-in, or reset your password to add one.");
         }
 
-        // Verify password
+        // Verify the password BEFORE revealing account state.
         if (!passwordEncoder.matches(request.getPassword(), user.getPassword())) {
-            loginAttemptService.recordFailedAttempt(username);
-            log.warn("Failed login attempt for user: {}", username);
-            throw new InvalidTokenException("Invalid credentials");
+            loginAttemptService.recordFailedAttempt(user.getUsername());
+            log.warn("Failed login attempt for user: {}", user.getUsername());
+            throw new InvalidTokenException("Invalid username or password");
+        }
+
+        if (user.getStatus() != UserStatus.ACTIVE) {
+            log.warn("Login attempt with inactive user: {} (status: {})", user.getUsername(), user.getStatus());
+            throw new InvalidTokenException("User account is not active");
+        }
+
+        // Correct password, unverified email: safe to be specific and offer a resend.
+        if (!Boolean.TRUE.equals(user.getEmailVerified())) {
+            log.warn("Login attempt with unverified email: {}", user.getUsername());
+            throw new EmailNotVerifiedException(user.getEmail());
         }
 
         // Update last login time
         user.setLastLoginAt(LocalDateTime.now());
         userRepository.save(user);
         log.info("User logged in: {}", user.getUsername());
-        loginAttemptService.resetAttempts(username);
+        loginAttemptService.resetAttempts(user.getUsername());
 
         return generateTokenResponse(user);
+    }
+
+    /** Resolve an identifier as a username first, then case-insensitively as an email. */
+    private Optional<User> findByIdentifier(String identifier) {
+        if (identifier == null || identifier.isBlank()) {
+            return Optional.empty();
+        }
+        Optional<User> byUsername = userRepository.findByUsername(identifier);
+        if (byUsername.isPresent()) {
+            return byUsername;
+        }
+        return userRepository.findByEmailIgnoreCase(identifier);
     }
 
     /**

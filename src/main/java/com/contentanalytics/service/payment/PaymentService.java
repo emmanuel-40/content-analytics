@@ -26,17 +26,20 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Checkout orchestration: initialize, webhook, verify, history.
+ * Checkout orchestration: initialize, webhook, browser fallback, history.
  *
  * Invariants:
  *
  *   The PENDING payment row is committed before calling the provider,
  * so a webhook that beats our HTTP response can still find it.
  * Webhook dedupe is claimed only after HMAC verification, and is
- * released for every outcome that does not credit an account.
+ * released for every outcome that should be retried.
  * Credits move only inside {@link #applyVerifiedPayment}, after a
- * server-side re-query and an exact amount check. The browser callback
- * never mints credits on its own.
+ * server-side re-query and an exact amount check. The webhook is the
+ * primary signal; the browser callback and the scheduled reconciler use
+ * the same verified path, so a missed webhook cannot strand a paid charge.
+ * Explicit provider failures are terminal; transient/outage states stay
+ * PENDING and are retried instead of silently disappearing.
  * */
 @Service
 @Slf4j
@@ -69,7 +72,7 @@ public class PaymentService {
     private final WebhookIdempotencyService webhookIdempotency;
     private final TransactionTemplate transactionTemplate;
 
-    @Value("${app.payments.callback-url:http://localhost:5173/payment/callback}")
+    @Value("${app.payments.callback-url:http://localhost:3000/payment/callback}")
     private String callbackUrl;
 
     public PaymentService(PaymentTransactionRepository paymentRepository,
@@ -158,7 +161,8 @@ public class PaymentService {
      * and the claim is released for every non-crediting outcome.
      *
      * @param rawBody exact request bytes (HMAC covers these, not re-serialized JSON)
-     * @return the stored reference, or empty when the payload was ignored
+     * @return the reference when the event reached a terminal outcome (paid or
+     *         explicitly failed), or empty when it should be ignored/retried
      */
     public Optional<String> handleWebhook(byte[] rawBody, String signature) {
         PaymentProvider provider = paystack;
@@ -192,11 +196,13 @@ public class PaymentService {
             Optional<String> applied = applyVerifiedPayment(reference, new String(rawBody, StandardCharsets.UTF_8));
             if (applied.isPresent()) {
                 // applyVerifiedPayment commits its own transaction before returning.
-                // Burn the dedupe key only after that commit succeeds.
+                // Burn the dedupe key only after a terminal outcome (credited or
+                // explicitly failed) has been committed.
                 markWebhookProcessed(reference);
             } else {
-                // Unknown reference (e.g. webhook beat the PENDING commit) or
-                // definitively unpaid: release the claim so a retry can succeed.
+                // Unknown reference (e.g. webhook beat the PENDING commit),
+                // still pending at the provider, or provider outage: release the
+                // claim so a later webhook/reconciler pass can succeed.
                 releaseWebhook(reference);
             }
             return applied;
@@ -233,13 +239,16 @@ public class PaymentService {
     }
 
     /**
-     * Re-query the provider, then credit exactly once.
+     * Re-query the provider, then settle exactly once.
      *
      * The provider HTTP call is deliberately OUTSIDE the transaction: a slow
      * Paystack response must not hold a DB connection or a pessimistic row lock.
      * Settlement still serialises through a short REQUIRES_NEW transaction and
-     * the SUCCESS status guard, so concurrent webhook + browser-verify calls
+     * the status guard, so concurrent webhook + browser + reconciler calls
      * cannot credit twice.
+     *
+     * @return present for a terminal outcome (credited or explicitly failed),
+     *         empty when the caller should retry later
      */
     public Optional<String> applyVerifiedPayment(String reference, String rawWebhook) {
         // 5xx/unreachable throws here; the payment stays PENDING and the caller
@@ -257,48 +266,111 @@ public class PaymentService {
                                                    String rawWebhook) {
         PaymentTransaction tx = paymentRepository.findByReferenceForUpdate(reference).orElse(null);
         if (tx == null) {
-            log.warn("Webhook for unknown reference {} - leaving claim open for retry", reference);
+            log.warn("Verification for unknown reference {} - leaving claim open for retry", reference);
             return Optional.empty();
         }
 
+        String storedRaw = storeRawWebhook(rawWebhook, tx.getRawWebhook());
+        String status = confirmed.status() == null ? "" : confirmed.status().trim().toLowerCase(Locale.ROOT);
+
         if (tx.getStatus() == PaymentStatus.SUCCESS) {
-            log.info("Duplicate delivery for {} - already credited, ignoring", reference);
+            log.info("Duplicate reconciliation for {} - already credited, ignoring", reference);
             return Optional.of(reference);
         }
-        if (tx.getStatus() != PaymentStatus.PENDING) {
-            log.warn("Webhook for non-pending transaction {} ({})", reference, tx.getStatus());
-            return Optional.empty();
+        if (tx.getStatus() == PaymentStatus.FAILED) {
+            log.debug("Reference {} is terminally FAILED - ignoring", reference);
+            return Optional.of(reference);
+        }
+        // ABANDONED only means we stopped actively checking. A late verified
+        // success (e.g. a slow bank transfer) must still settle; unconfirmed
+        // activity leaves the row ABANDONED.
+        if (tx.getStatus() == PaymentStatus.ABANDONED && !confirmed.paid()) {
+            log.debug("Reference {} remains ABANDONED - provider has not confirmed payment", reference);
+            return Optional.of(reference);
+        }
+
+        // A "success" in the wrong currency is worse than a retry: refusing to
+        // credit is cheap, crediting the wrong settlement is not.
+        String providerCurrency = confirmed.currency();
+        if ("success".equals(status) && providerCurrency != null && !providerCurrency.isBlank()
+                && !getCurrency().equalsIgnoreCase(providerCurrency)) {
+            tx.setStatus(PaymentStatus.FAILED);
+            tx.setRawWebhook(storedRaw);
+            paymentRepository.save(tx);
+            log.error("Currency mismatch on {}: expected {}, provider settled in {}",
+                    reference, getCurrency(), providerCurrency);
+            return Optional.of(reference);
+        }
+
+        // Paystack can tell us definitively that a charge failed or was
+        // abandoned. That is terminal: stop checking it and show the truth.
+        if ("failed".equals(status) || "abandoned".equals(status)) {
+            tx.setStatus("abandoned".equals(status)
+                    ? PaymentStatus.ABANDONED : PaymentStatus.FAILED);
+            tx.setRawWebhook(storedRaw);
+            paymentRepository.save(tx);
+            log.warn("Provider reports {} as {} - no credits granted", reference, status);
+            return Optional.of(reference);
         }
 
         if (!confirmed.paid()) {
-            // A 4xx/verify miss is often provider propagation lag, not proof the
-            // customer will never pay. Keep the row PENDING and let a later
-            // webhook/browser retry reconcile it. Only an explicit amount
-            // mismatch below is treated as definitively bad.
-            tx.setRawWebhook(rawWebhook);
+            // 4xx/unknown, still processing, or success with missing currency.
+            // None of these prove the customer will never pay, so keep the row
+            // PENDING and let a later webhook/reconciler pass settle it.
+            tx.setRawWebhook(storedRaw);
             paymentRepository.save(tx);
-            log.warn("Provider re-query says {} is unpaid - keeping PENDING for retry", reference);
+            log.warn("Provider re-query says {} is '{}' (paid={}) - keeping PENDING for retry",
+                    reference, status, confirmed.paid());
             return Optional.empty();
         }
+
         if (confirmed.amountCents() != tx.getAmountCents()) {
             tx.setStatus(PaymentStatus.FAILED);
-            tx.setRawWebhook(rawWebhook);
+            tx.setRawWebhook(storedRaw);
             paymentRepository.save(tx);
             log.error("Amount mismatch on {}: expected {} {} minor units, provider says {}",
                     reference, tx.getAmountCents(), getCurrency(), confirmed.amountCents());
-            return Optional.empty();
+            return Optional.of(reference);
         }
 
         // Idempotent at the ledger: same reference never grants credits twice.
         creditService.purchaseCredits(tx.getUser().getId(), tx.getCredits(), reference);
         tx.setStatus(PaymentStatus.SUCCESS);
         tx.setPaidAt(LocalDateTime.now());
-        tx.setRawWebhook(rawWebhook);
+        tx.setRawWebhook(storedRaw);
         paymentRepository.save(tx);
 
         log.info("Credited {} credits to user {} for payment {}",
                 tx.getCredits(), tx.getUser().getId(), reference);
         return Optional.of(reference);
+    }
+
+    /**
+     * Age out a checkout that the provider never confirmed. Used by the
+     * reconciler only after a bounded verification window, so a delayed bank
+     * transfer is not written off prematurely.
+     */
+    public boolean markAbandoned(String reference) {
+        Boolean changed = transactionTemplate.execute(status -> {
+            PaymentTransaction tx = paymentRepository.findByReferenceForUpdate(reference).orElse(null);
+            if (tx == null || tx.getStatus() != PaymentStatus.PENDING) {
+                return false;
+            }
+            tx.setStatus(PaymentStatus.ABANDONED);
+            paymentRepository.save(tx);
+            log.info("Aged out unconfirmed payment {} as ABANDONED", reference);
+            return true;
+        });
+        return Boolean.TRUE.equals(changed);
+    }
+
+    /** Keep real webhook JSON for disputes; never overwrite it with a marker. */
+    private String storeRawWebhook(String incoming, String existing) {
+        if (incoming == null || incoming.isBlank()) {
+            return existing;
+        }
+        String trimmed = incoming.trim();
+        return trimmed.startsWith("{") || trimmed.startsWith("[") ? incoming : existing;
     }
 
     // ------------------------------------------------------------------

@@ -33,11 +33,12 @@ public interface PaymentProvider {
     InitializeResult initialize(String email, int amountCents, String reference, String callbackUrl);
 
     /**
-     * Server-side re-query of a transaction. Called by the webhook handler
-     * before anything is persisted - the webhook body alone is never trusted.
+     * Server-side re-query of a transaction. Called by the webhook handler,
+     * the browser-callback fallback and the reconciler - the webhook body and
+     * the browser are never trusted on their own.
      *
      * @param reference our reference echoed back by the provider
-     * @return authoritative status + paid amount, or empty when unknown
+     * @return authoritative status, currency and paid amount
      */
     VerifyResult verify(String reference);
 
@@ -77,6 +78,22 @@ public interface PaymentProvider {
 
     record InitializeResult(String checkoutUrl, String accessCode) {}
 
-    record VerifyResult(boolean paid, int amountCents, String paidAt) {}
+    /**
+     * Authoritative answer from {@link #verify(String)}.
+     *
+     * @param paid        true only for a successful charge in the configured currency
+     * @param amountCents amount reported by the provider, in its minor unit
+     * @param paidAt      provider settlement timestamp, when available
+     * @param status      raw provider status (success/pending/failed/abandoned/unknown)
+     * @param currency    raw provider currency, used to detect wrong-currency charges
+     */
+    record VerifyResult(boolean paid, int amountCents, String paidAt,
+                        String status, String currency) {
+
+        /** Backwards-compatible constructor for scripted test doubles. */
+        public VerifyResult(boolean paid, int amountCents, String paidAt) {
+            this(paid, amountCents, paidAt, paid ? "success" : "pending", null);
+        }
+    }
 }
 

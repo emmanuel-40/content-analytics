@@ -3,6 +3,7 @@ package com.contentanalytics.service;
 import com.contentanalytics.entity.EmailOutbox;
 import com.contentanalytics.repository.EmailOutboxRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.MediaType;
@@ -50,6 +51,23 @@ public class EmailDeliveryService {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /**
+     * Surface email misconfiguration at boot instead of only when someone registers.
+     * A blank sender is the most common cause of "the email never arrived": Brevo
+     * accepts the call but rejects the message asynchronously.
+     */
+    @PostConstruct
+    void logConfiguration() {
+        if (brevoApiKey == null || brevoApiKey.isBlank()) {
+            log.warn("Brevo API key is not configured - verification and password emails will fail");
+        } else if (fromAddress == null || fromAddress.isBlank()) {
+            log.warn("Email sender is not configured (app.email.from-address / EMAIL_FROM_ADDRESS)");
+        } else {
+            log.info("Brevo email enabled (sender: {}). This address must be a verified sender in Brevo.",
+                    fromAddress);
+        }
+    }
+
+    /**
      * Deliver one outbox row. The SENT flag is a conditional UPDATE, so two consumers
      * racing on the same job produce exactly one Brevo call.
      */
@@ -92,6 +110,10 @@ public class EmailDeliveryService {
         if (brevoApiKey == null || brevoApiKey.isBlank()) {
             // Local dev without credentials: do not pretend the mail was sent.
             throw new IllegalStateException("Brevo API key is not configured");
+        }
+        if (fromAddress == null || fromAddress.isBlank()) {
+            throw new IllegalStateException(
+                    "Email sender is not configured (app.email.from-address / EMAIL_FROM_ADDRESS)");
         }
 
         Map<String, Object> body = new HashMap<>();

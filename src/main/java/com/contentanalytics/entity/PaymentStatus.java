@@ -4,8 +4,9 @@ package com.contentanalytics.entity;
  * Lifecycle of a checkout attempt.
  *
  * The only legal transition that grants credits is PENDING  to  SUCCESS, and it
- * may only be performed by the webhook handler after the provider confirms the
- * charge server-side. The frontend callback can never move a row to SUCCESS.
+ * always follows a server-side provider re-query. The webhook, browser fallback
+ * and scheduled reconciler all use that same guarded path, so none of them can
+ * mint credits on its own. FAILED/ABANDONED are terminal and grant nothing.
  */
 public enum PaymentStatus {
 
@@ -18,7 +19,10 @@ public enum PaymentStatus {
     /** Provider reports the charge failed. Terminal, no credits. */
     FAILED,
 
-    /** Checkout expired or user abandoned it. Terminal, no credits. */
+    /**
+     * We stopped actively checking after a bounded window. No credits while
+     * unconfirmed; a late verified webhook can still settle it.
+     */
     ABANDONED
 }
 

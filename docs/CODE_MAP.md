@@ -32,6 +32,7 @@ Important rules baked into the code:
 - **Webhook HMAC is verified before any dedupe claim.** No attacker-controlled
   JSON can occupy an idempotency key before the signature is checked.
 - **Provider HTTP, S3 I/O and queue publishes happen outside DB transactions.**
+- **A paid charge never depends on one signal:** the webhook is primary, the browser callback and reconciler use the same guarded server-side verify, and stale checkouts age out instead of hanging.
 - **Payments are currency-configurable minor units:** NGN default `200000`, `800000`, `1600000` = `₦2,000`, `₦8,000`, `₦16,000`; USD `200`, `800`, `1600` = `$2`, `$8`, `$16` when Paystack enables USD.
 - **Refresh tokens are single-use:** SHA-256 hash only, atomic ACTIVE -> USED
   claim, replay revokes the whole family, `token_version` invalidates old JWTs.
@@ -53,8 +54,7 @@ Important rules baked into the code:
 | `config/OpenApiConfig.java` | Swagger UI `/swagger-ui.html`, JSON `/v3/api-docs`, Bearer JWT authorize scheme, proprietary license metadata. |
 | `config/PasswordConfig.java` | BCrypt password encoder bean. |
 | `config/RabbitMqConfig.java` | Declares exchange/queue/binding; falls back to async when broker is absent. |
-| `config/SecurityConfig.java` | The main security chain: public auth/payment/webhook/health routes, JWT filter, OAuth2 login, CSRF, CORS, authorized API routes; permits the bundled SPA shell. |
-| `config/SpaForwardFilter.java` | History fallback for the bundled SPA: forwards non-API GET routes to `index.html` (active only with `app.spa.enabled=true`). |
+| `config/SecurityConfig.java` | The main security chain: public auth/payment/webhook/health routes, JWT filter, OAuth2 login, CSRF (cross-site cookie aware), CORS, authorized API routes. |
 | `config/WebMvcConfig.java` | Registers the rate-limiting interceptor on `/api/**`. |
 | `config/WebSocketConfig.java` | STOMP endpoint `/ws`, broker, origin checks and principal handling. |
 
@@ -76,7 +76,7 @@ Important rules baked into the code:
 | `controller/AuthController.java` | Register, login, refresh, logout, verify email, reset password, providers, CSRF/current user. |
 | `controller/DocumentController.java` | Upload/list/get/search/report/delete documents and expose stats. |
 | `controller/DocumentWebSocketController.java` | STOMP destination handling for document progress/complete/failure messages. |
-| `controller/HealthController.java` | Rich health payload (DB, Redis, disk, app metadata). |
+| `controller/HealthController.java` | Rich health payload (DB, Redis, disk, app metadata) plus `/api/health/ping` keep-alive endpoint and `/api/health/live` liveness. |
 | `controller/PaymentController.java` | `/api/payments/{initialize,webhook,verify,history,status}`; currency-configurable packs, HMAC webhook, browser reconcile. |
 | `controller/ProfileController.java` | Profile read/update, avatar upload/delete/validation, password change. |
 | `controller/SubscriptionController.java` | Subscription tier/current-plan endpoints. |
@@ -242,8 +242,9 @@ Important rules baked into the code:
 | `service/CreditService.java` | Monthly allocation, purchases, AI debits, expiry, duplicate-reference guards. |
 | `service/payment/PaymentProvider.java` | Provider interface: initialize, verify, HMAC check, config flags. |
 | `service/payment/PaystackProvider.java` | Paystack HTTP client; sends the configured currency (NGN default), verifies HMAC and re-queries transactions. |
-| `service/payment/PaymentService.java` | Currency-configurable packs, PENDING row before provider call, webhook/verify application, amount guard, idempotent crediting. |
+| `service/payment/PaymentService.java` | Currency-configurable packs, PENDING row before provider call, webhook/verify/reconciler settlement, amount + currency guard, terminal failures, idempotent crediting. |
 | `service/WebhookIdempotencyService.java` | Redis helper for webhook dedupe claims (optimization only, never authoritative). |
+| `scheduler/PaymentReconciliationScheduler.java` | Re-queries recent PENDING checkouts so a missed webhook/callback still settles; ages stale rows out to ABANDONED. |
 
 ### Documents, jobs, AI and storage
 
@@ -273,14 +274,14 @@ Important rules baked into the code:
 |---|---|
 | `service/IdempotencyService.java` | Redis claim/cache for idempotent mutation endpoints; fails open when Redis is unavailable. |
 | `service/RateLimitingService.java` | Atomic Redis fixed-window limiter; allows requests when the store is down. |
-| `service/HealthCheckService.java` | Aggregates DB/Redis/disk status for health endpoints. |
+| `service/HealthCheckService.java` | Aggregates DB/Redis/disk status for health endpoints; lightweight `pingDatabase()`/`pingRedis()` for the uptime endpoint (no metric writes). |
 
 ## 11. Utilities
 
 | File | What it does |
 |---|---|
 | `util/SecurityUtil.java` | Gets the current userId from the Spring Security principal. |
-| `util/CookieUtil.java` | Builds/clears HttpOnly Secure SameSite auth and CSRF cookies. |
+| `util/CookieUtil.java` | Builds/clears HttpOnly auth and CSRF cookies: `Lax`/`Strict` on local HTTP, `None; Secure` when CORS origins are HTTPS (Vercel SPA -> Render API). |
 | `util/TokenGenerationUtil.java` | Generates secure opaque tokens for email/reset flows. |
 
 ---
@@ -351,7 +352,7 @@ Important rules baked into the code:
 | `service/StorageServiceTest.java` | Save/delete and path-traversal rejection. |
 | `service/WebSocketServiceTest.java` | Progress/completion/failure message contents. |
 | `service/AiAnalysisServiceTest.java` | Provider dispatch and graceful degradation. |
-| `service/payment/PaymentServiceTest.java` | USD-fixture packs, PENDING row, HMAC, amount guard, idempotent crediting. |
+| `service/payment/PaymentServiceTest.java` | USD-fixture packs, PENDING row, HMAC, amount/currency guard, idempotent crediting, reconciler self-heal and stale-row aging. |
 
 ## 15. Docs and automation
 
@@ -367,6 +368,6 @@ Important rules baked into the code:
 | `.github/workflows/ci.yml` | `clean verify` on push/PR to main/development; H2 tests, no service containers. |
 | `docker-compose.yml` | Full local stack: app + Postgres + Redis + RabbitMQ. |
 | `docker-compose.app.yml` | App-only compose for use with external services. |
-| `Dockerfile` | Three-stage build: JDK 21 jar, frontend SPA build, slim runtime serving both. |
-| `render.yaml` | Render Blueprint for the single free Web Service (Docker) plus secret prompts. |
+| `Dockerfile` | Multi-stage JDK 21 build and slim runtime image (backend only). |
+| `render.yaml` | Render Blueprint for the free backend Web Service plus secret prompts. |
 | `LICENSE` | Proprietary, all rights reserved. |

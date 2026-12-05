@@ -12,9 +12,10 @@ import java.util.UUID;
  * One checkout attempt against a payment provider.
  *
  * Created PENDING by {@code POST /api/payments/initialize} before any money
- * moves. Flipped to SUCCESS only by the webhook after HMAC verification and a
- * server-side re-query of the transaction - that flip is the single place
- * credits are granted, which makes duplicate or forged webhooks harmless.
+ * moves. Flipped to SUCCESS only after a server-side re-query of the
+ * transaction; the webhook (HMAC-verified), browser fallback and scheduled
+ * reconciler all share that guarded path. Credits are granted in that one
+ * place, which makes duplicate or forged deliveries harmless.
  */
 @Entity
 @Table(name = "payment_transactions", indexes = {

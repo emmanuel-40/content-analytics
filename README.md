@@ -1,8 +1,8 @@
-# Content Analytics — Backend
+﻿# Content Analytics â€” Backend
 
 ## What this project is
 
-**Content Analytics** is a freemium SaaS for people who work with documents —
+**Content Analytics** is a freemium SaaS for people who work with documents â€”
 writers, researchers, and small teams who need more than a file store. Users
 upload PDFs and Office docs, get structured AI analysis (summary, key topics,
 sentiment), and track usage against a monthly credit allowance they can top up.
@@ -12,16 +12,16 @@ analysis jobs, and the credit ledger. The SPA is a separate frontend that talks
 to this API over HTTPS (cookies + CSRF) and receives live job progress over
 WebSocket.
 
-In short: authenticate → upload → analyse (async, credit-gated) → pay for more
-credits when the free tier runs out — with credits granted only after a
+In short: authenticate â†’ upload â†’ analyse (async, credit-gated) â†’ pay for more
+credits when the free tier runs out â€” with credits granted only after a
 server-side Paystack verification, never from a browser callback alone.
 
 > **Frontend:** separate repository.
 > <!-- FRONTEND-REPO-PLACEHOLDER: replace the URL below with the real repo when created. -->
-> **Frontend repo:** `https://github.com/<org-or-user>/<frontend-repo>` _(placeholder — update when the repo exists)_
+> **Frontend repo:** `https://github.com/<org-or-user>/<frontend-repo>` _(placeholder â€” update when the repo exists)_
 >
-> Backend ↔ frontend contracts:
-> - `NEXT_PUBLIC_API_URL` → this API origin
+> Backend â†” frontend contracts:
+> - `NEXT_PUBLIC_API_URL` â†’ this API origin
 > - `GET /api/auth/providers`
 > - `/auth/callback?status=...&reason=...` redirect (see [`docs/AUTHENTICATION.md`](docs/AUTHENTICATION.md))
 
@@ -48,48 +48,53 @@ server-side Paystack verification, never from a browser callback alone.
 
 ## Architecture
 
-Monolith layout: **controllers → services → JPA repositories → PostgreSQL**.
+Monolith layout: **controllers â†’ services â†’ JPA repositories â†’ PostgreSQL**.
 Redis backs cache, login lockout, idempotency keys, and atomic rate-limit
 counters. Document analysis and email delivery run on RabbitMQ (with an in-process
 `@Async` fallback). Auth is one JWT cookie path for every caller; Google OAuth only
 provisions into the same `users` table.
 
 ```mermaid
-flowchart TB
-  subgraph Clients
-    SPA[SPA / Browser]
-    Paystack[Paystack webhooks]
+sequenceDiagram
+  participant U as User / SPA
+  participant API as PaymentService
+  participant DB as payment_transactions
+  participant RD as Redis dedupe
+  participant PS as Paystack
+  participant CR as CreditService
+
+  U->>API: POST /api/payments/initialize
+  API->>DB: INSERT and COMMIT PENDING row (reference = ca-uuid)
+  API->>PS: initialize checkout (no tx open)
+  API-->>U: checkoutUrl
+
+  Note over PS,API: User pays on Paystack
+
+  PS->>API: POST /api/payments/webhook (raw bytes + HMAC)
+  API->>API: verify HMAC FIRST (reject forged body)
+  API->>RD: claim dedupe key AFTER HMAC
+  API->>PS: GET /transaction/verify/{reference} (no tx open)
+  alt paid and amount/currency match and still PENDING
+    API->>DB: REQUIRES_NEW lock row, credit ledger, status = SUCCESS
+    API->>CR: purchaseCredits(user, credits, reference)
+    API->>RD: mark processed (burn dedupe key)
+  else already SUCCESS or terminal
+    API-->>PS: ack, no second credit
+  else unpaid or processing or provider lag
+    API->>DB: keep PENDING, save raw webhook
+    API->>RD: release claim so retry can succeed
+  else explicit failed or abandoned or amount/currency mismatch
+    API->>DB: status = FAILED or ABANDONED, no credits
+    API->>RD: mark processed (terminal)
   end
 
-  subgraph API["Spring Boot API :8080"]
-    Sec[Security + JWT filter + OAuth2]
-    Ctrl[Controllers]
-    Svc[Services]
-    WS[STOMP /ws]
+  opt webhook or browser callback is missed
+    API->>PS: scheduled reconciler re-queries recent PENDING rows
+    API->>DB: same guarded settlement, ages out stale rows to ABANDONED
   end
 
-  subgraph Data
-    PG[(PostgreSQL)]
-    Redis[(Redis)]
-    S3[(S3 / local uploads)]
-  end
-
-  subgraph External
-    Gemini[Gemini / Anthropic]
-    Brevo[Brevo email]
-    PS[Paystack API]
-  end
-
-  SPA --> Sec --> Ctrl --> Svc
-  Paystack --> Ctrl
-  Svc --> PG
-  Svc --> Redis
-  Svc --> S3
-  Svc --> Gemini
-  Svc --> Brevo
-  Svc --> PS
-  Svc --> WS
-  WS --> SPA
+  U->>API: GET /api/payments/verify?reference=...
+  Note over API: Same applyVerifiedPayment path, owner-checked fallback
 ```
 
 ### Request lifecycle
@@ -171,7 +176,7 @@ More module detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 | Cache / realtime | Redis, STOMP WebSocket (`/ws`) |
 | Storage | S3-compatible SDK (Supabase Storage prod), local filesystem for dev |
 | AI | Google Gemini (default), Anthropic optional, `none` to disable |
-| Payments | Paystack (test → live via key swap) |
+| Payments | Paystack (test â†’ live via key swap) |
 | Email | Brevo via transactional outbox + RabbitMQ (verification, reset, welcome, notifications) |
 | Observability | Actuator (health / info / prometheus); JaCoCo report (check gate not enforced yet) |
 
@@ -195,14 +200,14 @@ API: `http://localhost:8080`.
 
 ## Docker
 
-Multi-stage image (Maven/JDK 21 build → slim JRE 21, unprivileged user, healthcheck).
+Multi-stage image (Maven/JDK 21 build â†’ slim JRE 21, unprivileged user, healthcheck).
 
 | Already run Postgres/Redis/RabbitMQ locally | Fresh machine |
 |---|---|
 | `docker compose -f docker-compose.app.yml up --build` | `docker compose up --build` |
 
-- **`docker-compose.app.yml`** — app only; reaches host services via `host.docker.internal`.
-- **`docker-compose.yml`** — app + Postgres + Redis + RabbitMQ (avoid if host ports are taken).
+- **`docker-compose.app.yml`** â€” app only; reaches host services via `host.docker.internal`.
+- **`docker-compose.yml`** â€” app + Postgres + Redis + RabbitMQ (avoid if host ports are taken).
 
 API on `http://localhost:8080`. Uploads persist in a named `uploads` volume.
 
@@ -247,7 +252,7 @@ flowchart TD
 - **Success:** `302 <FRONTEND_URL>/auth/callback?status=success`
 - **Failure:** `302 ...?status=error&reason=<code>`  
   (`access_denied | link_conflict | email_unverified | state_mismatch | client_not_configured | error`)
-- **Capability:** `GET /api/auth/providers` → `{"google": true|false}`
+- **Capability:** `GET /api/auth/providers` â†’ `{"google": true|false}`
 
 Account rules: unverified Google emails rejected; first sign-in links by verified email or creates passwordless row; a row already linked to a *different* Google `sub` is never re-pointed (409).
 
@@ -304,12 +309,12 @@ sequenceDiagram
 ```
 
 Credit packs are configurable per currency (`app.payments.packs`, minor units).
-The shipped default is NGN: 10 → 200_000 (₦2,000), 50 → 800_000 (₦8,000),
-120 → 1_600_000 (₦16,000). Set `PAYMENTS_CURRENCY=USD` after Paystack enables
+The shipped default is NGN: 10 â†’ 200_000 (â‚¦2,000), 50 â†’ 800_000 (â‚¦8,000),
+120 â†’ 1_600_000 (â‚¦16,000). Set `PAYMENTS_CURRENCY=USD` after Paystack enables
 USD on the account to use the USD list: 200 ($2.00), 800 ($8.00), 1_600
 ($16.00).
 
-Admin-only `POST /api/subscription/purchase-credits` seeds balances for demos/tests — not the real money path.
+Admin-only `POST /api/subscription/purchase-credits` seeds balances for demos/tests â€” not the real money path.
 
 ---
 
@@ -319,17 +324,17 @@ How money and credits stay consistent under load:
 
 | Concern | Mechanism |
 |---|---|
-| Concurrent credit spend | `SubscriptionRepository.findByUserIdForUpdate` → `SELECT … FOR UPDATE` |
+| Concurrent credit spend | `SubscriptionRepository.findByUserIdForUpdate` â†’ `SELECT â€¦ FOR UPDATE` |
 | Concurrent free-tier create | Unique `subscriptions.user_id` + catch `DataIntegrityViolationException` and re-read |
 | Period rollover vs spend | Rollover under the same pessimistic lock in `consumeCredits` / `getOrCreateSubscription` |
-| Payment double-delivery | Status guard (SUCCESS → no-op) + unique `payment_transactions.reference` |
+| Payment double-delivery | Status guard (SUCCESS â†’ no-op) + unique `payment_transactions.reference` |
 | Checkout client retries | `@Idempotent` + Redis (`Idempotency-Key`) on initialize |
 | Webhook retries | HMAC verified first; Redis claim taken afterwards and released for retryable outcomes; DB status guard is authoritative |
 | Missed webhook/callback | `PaymentReconciliationScheduler` re-queries recent PENDING checkouts every 2 minutes and ages never-confirmed rows out to `ABANDONED` |
 | Login abuse | Redis lockout (`LoginAttemptService`) + atomic Redis fixed-window counters on login/register |
 | Refresh-token replay | Single-use conditional `UPDATE` in `refresh_tokens`; reuse revokes the whole family and bumps `token_version` |
 | Token invalidation | `users.token_version` embedded in **both** access and refresh JWTs; the filter checks it against the DB on every request |
-| Document jobs | `SELECT … FOR UPDATE` claim + guarded status transitions; duplicate deliveries are no-ops, retries are bounded |
+| Document jobs | `SELECT â€¦ FOR UPDATE` claim + guarded status transitions; duplicate deliveries are no-ops, retries are bounded |
 | Optimistic conflicts | JPA `@Version` on subscription / payment / credit / user / document rows |
 | External calls | Provider HTTP (Paystack), storage I/O and queue publishes happen **outside** DB transactions; commits are completed before consumers can observe the work |
 
@@ -337,7 +342,7 @@ How money and credits stay consistent under load:
 flowchart TD
   A[consumeCredits] --> L[findByUserIdForUpdate]
   L --> R{period expired?}
-  R -->|yes| Roll[rollPeriod — purchased credits kept]
+  R -->|yes| Roll[rollPeriod â€” purchased credits kept]
   R -->|no| Bal[Check availableCredits]
   Roll --> Bal
   Bal -->|insufficient| Err[InsufficientCreditsException]
@@ -373,7 +378,7 @@ Flyway (`spring.jpa.hibernate.ddl-auto=validate`) runs versioned SQL from
 
 | Version | Purpose |
 |---|---|
-| V1–V10 | users, documents, health metrics, email/password tokens, profiles, avatars, password history, subscriptions/credits/audit, indexes |
+| V1â€“V10 | users, documents, health metrics, email/password tokens, profiles, avatars, password history, subscriptions/credits/audit, indexes |
 | V11 | Google OAuth: `provider`, `provider_subject`, nullable `password`, unique `(provider, provider_subject)` |
 | V12 | `payment_transactions` ledger (PENDING-first, unique `reference`) |
 | V13 | Drop unused profile `company` / `job_title` |
@@ -485,17 +490,17 @@ JWT expiry and billing periods.
 
 Coverage highlights:
 
-- **Google** — find/link/create, sub-mismatch refusal, providers flag, failure reasons
+- **Google** â€” find/link/create, sub-mismatch refusal, providers flag, failure reasons
 - **Payments** - signature, amount/currency mismatch, duplicate webhook, missed-webhook reconciler, stale-row aging, late settlement
-- **JWT** — round-trip, expiry boundary, wrong signature
-- **Credits** — available balance, period rollover preserving purchased credits
-- **Storage / AI / rate limit** — unit + integration slices
+- **JWT** â€” round-trip, expiry boundary, wrong signature
+- **Credits** â€” available balance, period rollover preserving purchased credits
+- **Storage / AI / rate limit** â€” unit + integration slices
 
 ---
 
 ## Continuous integration
 
-GitHub Actions: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) — build + test on push/PR.
+GitHub Actions: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) â€” build + test on push/PR.
 
 ---
 
@@ -523,11 +528,11 @@ src/main/java/com/contentanalytics/
   service/payment/  PaymentService, PaystackProvider
   security/         JWT filter/provider, TokenSessionValidator, OAuth handlers
   aspect/           Idempotency + rate-limit annotations
-  entity/           User, RefreshToken, Document, Subscription, PaymentTransaction, …
+  entity/           User, RefreshToken, Document, Subscription, PaymentTransaction, â€¦
   repository/       JPA + pessimistic lock / conditional claim queries
   exception/        GlobalExceptionHandler + domain errors
-src/main/resources/db/migration/   Flyway V1–V20
-src/test/java/…                    H2 suite + opt-in real-Postgres migration test
+src/main/resources/db/migration/   Flyway V1â€“V20
+src/test/java/â€¦                    H2 suite + opt-in real-Postgres migration test
 ```
 
 ---
@@ -542,3 +547,4 @@ src/test/java/…                    H2 suite + opt-in real-Postgres migration t
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Render + Supabase + Upstash |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | Local dev |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Module overview |
+

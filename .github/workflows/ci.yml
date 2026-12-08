@@ -1,4 +1,4 @@
-# ---------------------------------------------------------------------------
+﻿# ---------------------------------------------------------------------------
 # Continuous Integration
 #
 # What this does on every push to `main`/`development` and on every pull
@@ -73,26 +73,3 @@ jobs:
           path: target/site/jacoco/
           if-no-files-found: warn
           retention-days: 14
-
-  # Render auto-deploy is OFF: a green CI run is the only thing allowed to
-  # trigger a deploy. Create a Render Deploy Hook for the service and store its
-  # URL as the RENDER_DEPLOY_HOOK_URL repository secret.
-  deploy:
-    name: Deploy to Render
-    needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/development'
-    runs-on: ubuntu-latest
-    concurrency:
-      group: render-production
-      cancel-in-progress: false
-    steps:
-      - name: Trigger Render deploy hook
-        env:
-          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
-        run: |
-          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
-            echo "Missing RENDER_DEPLOY_HOOK_URL secret (Render -> Settings -> Deploy Hook)."
-            exit 1
-          fi
-          curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL" > /dev/null
-          echo "Deploy hook accepted; Render is building the current commit."

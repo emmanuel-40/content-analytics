@@ -275,7 +275,7 @@ sequenceDiagram
   participant CR as CreditService
 
   U->>API: POST /api/payments/initialize
-  API->>DB: INSERT + COMMIT PENDING (reference = ca-uuid)
+  API->>DB: INSERT and COMMIT PENDING row (reference = ca-uuid)
   API->>PS: initialize checkout (no tx open)
   API-->>U: checkoutUrl
 
@@ -285,23 +285,23 @@ sequenceDiagram
   API->>API: verify HMAC FIRST (reject forged body)
   API->>RD: claim dedupe key AFTER HMAC
   API->>PS: GET /transaction/verify/{reference} (no tx open)
-  alt paid + amount/currency match + still PENDING
-    API->>DB: REQUIRES_NEW: lock row, credit ledger, status = SUCCESS
+  alt paid and amount/currency match and still PENDING
+    API->>DB: REQUIRES_NEW lock row, credit ledger, status = SUCCESS
     API->>CR: purchaseCredits(user, credits, reference)
     API->>RD: mark processed (burn dedupe key)
-  else already SUCCESS / terminal
+  else already SUCCESS or terminal
     API-->>PS: ack, no second credit
-  else unpaid / processing / provider lag
+  else unpaid or processing or provider lag
     API->>DB: keep PENDING, save raw webhook
     API->>RD: release claim so retry can succeed
-  else explicit failed / abandoned / amount/currency mismatch
+  else explicit failed or abandoned or amount/currency mismatch
     API->>DB: status = FAILED or ABANDONED, no credits
     API->>RD: mark processed (terminal)
   end
 
-  alt webhook or browser callback is missed
+  opt webhook or browser callback is missed
     API->>PS: scheduled reconciler re-queries recent PENDING rows
-    API->>DB: same guarded settlement; ages out stale rows to ABANDONED
+    API->>DB: same guarded settlement, ages out stale rows to ABANDONED
   end
 
   U->>API: GET /api/payments/verify?reference=...

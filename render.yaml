@@ -49,6 +49,8 @@ services:
         value: "6379"
       - key: REDIS_PASSWORD
         sync: false
+      - key: REDIS_SSL_ENABLED
+        value: "true"
 
       # CloudAMQP (amqps://user:pass@host:port/vhost)
       - key: RABBITMQ_URL

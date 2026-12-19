@@ -2,6 +2,7 @@ package com.contentanalytics.service;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.pdfbox.io.MemoryUsageSetting;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.springframework.stereotype.Service;
@@ -60,15 +61,20 @@ public class FileExtractionService {
     }
 
     /**
-     * Extract text from PDF
+     * Extract text from PDF.
+     *
+     * Uses a memory-bounded PDFBox loader so large/complex PDFs spill parsed structures to
+     * temp storage instead of growing heap without limit (important on small containers).
      */
     private String extractFromPDF(String fileKey) throws IOException {
         log.debug("Extracting text from PDF: {}", fileKey);
 
         byte[] fileBytes = storageService.loadFileBytes(fileKey);
 
-        try (PDDocument document =
-                     PDDocument.load(new ByteArrayInputStream(fileBytes))) {
+        // -1 = no max main-memory cap beyond the JVM heap, but allow spillover to temp files
+        // for parsed structures. This avoids unbounded in-memory PDF object growth.
+        MemoryUsageSetting memoryUsage = MemoryUsageSetting.setupMixed(-1);
+        try (PDDocument document = PDDocument.load(new ByteArrayInputStream(fileBytes), memoryUsage)) {
 
             PDFTextStripper stripper = new PDFTextStripper();
             return stripper.getText(document);

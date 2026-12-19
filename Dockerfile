@@ -52,9 +52,11 @@ ENV APP_STORAGE_LOCAL_PATH=/data/uploads \
     APP_PROFILE_PICTURE_STORAGE_PATH=/data/profile-pictures
 VOLUME ["/data"]
 
-# Cap the JVM heap to 75% of the container's memory limit so the GC has headroom
-# inside a constrained (e.g. free-tier) container instead of the host.
-ENV JAVA_OPTS="-XX:MaxRAMPercentage=75"
+# Memory tuning for a constrained container (e.g. Render free tier, 512 MB).
+# - 50% heap leaves room for non-heap (metaspace, code cache, direct buffers, thread stacks).
+# - Smaller thread stacks + capped metaspace + SerialGC reduce native-memory overhead.
+# - ExitOnOutOfMemoryError makes a true heap OOM fail fast (Render restarts cleanly).
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -XX:MaxMetaspaceSize=96m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp"
 
 EXPOSE 8080
 

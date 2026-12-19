@@ -54,9 +54,11 @@ VOLUME ["/data"]
 
 # Memory tuning for a constrained container (e.g. Render free tier, 512 MB).
 # - 50% heap leaves room for non-heap (metaspace, code cache, direct buffers, thread stacks).
-# - Smaller thread stacks + capped metaspace + SerialGC reduce native-memory overhead.
+# - Smaller thread stacks + SerialGC reduce native-memory overhead.
+# - Metaspace is capped generously (Spring Boot 4 + Hibernate 7 load many classes at startup);
+#   96m was too small and caused "OutOfMemoryError: Metaspace" during boot.
 # - ExitOnOutOfMemoryError makes a true heap OOM fail fast (Render restarts cleanly).
-ENV JAVA_OPTS="-XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25 -XX:MaxMetaspaceSize=96m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp"
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=45 -XX:InitialRAMPercentage=20 -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=48m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp"
 
 EXPOSE 8080
 

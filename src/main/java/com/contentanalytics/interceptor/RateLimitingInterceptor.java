@@ -38,13 +38,29 @@ public class RateLimitingInterceptor implements HandlerInterceptor {
     @Value("${app.rate-limit.register.window-seconds:900}")
     private int registerWindowSeconds;
 
+    @Value("${app.rate-limit.general.max-requests:30}")
+    private int generalMaxRequests;
+
+    @Value("${app.rate-limit.general.window-seconds:60}")
+    private int generalWindowSeconds;
+
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
-        if (!rateLimitingEnabled) {
+        if (!rateLimitingEnabled || "OPTIONS".equalsIgnoreCase(request.getMethod())) {
             return true;
         }
         String clientIp = getClientIp(request);
         String requestPath = request.getRequestURI();
+
+        // Uptime probes and Paystack webhook retries must never be throttled.
+        if (!requestPath.startsWith("/api/health")
+                && !requestPath.equals("/api/payments/webhook")) {
+            // Global per-IP throttle stops a stranger from mashing any button in a loop.
+            if (!checkRateLimit(response, "general:" + clientIp,
+                    generalMaxRequests, generalWindowSeconds, "requests", clientIp)) {
+                return false;
+            }
+        }
 
         if (requestPath.contains("/auth/login")) {
             return checkRateLimit(response, "login:" + clientIp,
@@ -74,10 +90,13 @@ public class RateLimitingInterceptor implements HandlerInterceptor {
         response.setStatus(429); // SC_TOO_MANY_REQUESTS is not in all Servlet API versions
         response.setHeader("Retry-After", String.valueOf(retryAfter));
         response.setContentType("application/json");
+        String message = "requests".equals(endpoint)
+                ? "Too many requests in a short time. Please slow down and try again in "
+                        + retryAfter + " seconds."
+                : "Too many " + endpoint + " attempts. Try again in " + retryAfter + " seconds.";
         try {
             response.getWriter().write(
-                    "{\"status\":429,\"message\":\"Too many " + endpoint
-                            + " attempts. Try again in " + retryAfter + " seconds\"}");
+                    "{\"status\":429,\"message\":\"" + message + "\",\"error\":\"" + message + "\"}");
         } catch (java.io.IOException e) {
             log.warn("Could not write rate-limit response for {}: {}", endpoint, e.getMessage());
         }
@@ -86,11 +105,15 @@ public class RateLimitingInterceptor implements HandlerInterceptor {
         return false;
     }
 
-    /** Only trust the first proxy hop; X-Forwarded-For is appended by proxies. */
+    /**
+     * Use the proxy-appended hop (the last X-Forwarded-For entry) so a client cannot
+     * spoof the first entry to get a fresh rate-limit bucket on every request.
+     */
     private String getClientIp(HttpServletRequest request) {
         String xForwardedFor = request.getHeader("X-Forwarded-For");
         if (xForwardedFor != null && !xForwardedFor.isBlank()) {
-            return xForwardedFor.split(",")[0].trim();
+            String[] hops = xForwardedFor.split(",");
+            return hops[hops.length - 1].trim();
         }
         String remoteAddr = request.getRemoteAddr();
         return remoteAddr != null ? remoteAddr : "unknown";

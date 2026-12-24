@@ -7,6 +7,7 @@ import com.contentanalytics.exception.InvalidTokenException;
 import com.contentanalytics.exception.UserAlreadyExistsException;
 import com.contentanalytics.exception.UserNotFoundException;
 import com.contentanalytics.service.AuthService;
+import com.contentanalytics.service.DailyQuotaService;
 import com.contentanalytics.util.CookieUtil;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -35,6 +36,7 @@ import com.contentanalytics.repository.PasswordResetTokenRepository;
 public class AuthController {
 
     private final AuthService authService;
+    private final DailyQuotaService dailyQuotaService;
     private final CookieUtil cookieUtil;
     private final EmailVerificationTokenRepository emailVerificationTokenRepository;
     private final PasswordResetTokenRepository passwordResetTokenRepository;
@@ -88,6 +90,11 @@ public class AuthController {
             @Valid @RequestBody RegisterRequestDto request) {
 
         log.info("Register request for user: {}", request.getUsername());
+
+        var emailQuota = dailyQuotaService.peekEmail(request.getEmail());
+        if (!emailQuota.allowed()) {
+            return dailyQuotaService.denyResponse(DailyQuotaService.EMAIL, emailQuota);
+        }
 
         try {
             authService.register(request);  // ← Returns void now
@@ -270,6 +277,11 @@ public class AuthController {
 
         log.info("Resend verification email request for: {}", request.getEmail());
 
+        var emailQuota = dailyQuotaService.peekEmail(request.getEmail());
+        if (!emailQuota.allowed()) {
+            return dailyQuotaService.denyResponse(DailyQuotaService.EMAIL, emailQuota);
+        }
+
         try {
             authService.resendVerificationEmail(request.getEmail());
 
@@ -318,6 +330,11 @@ public class AuthController {
             @Valid @RequestBody ForgotPasswordRequestDto request) {
 
         log.info("Forgot password request for: {}", request.getEmail());
+
+        var emailQuota = dailyQuotaService.peekEmail(request.getEmail());
+        if (!emailQuota.allowed()) {
+            return dailyQuotaService.denyResponse(DailyQuotaService.EMAIL, emailQuota);
+        }
 
         try {
             authService.requestPasswordReset(request.getEmail());

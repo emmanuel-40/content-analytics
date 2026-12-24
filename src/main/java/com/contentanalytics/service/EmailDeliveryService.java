@@ -31,6 +31,7 @@ import java.util.Map;
 public class EmailDeliveryService {
 
     private final EmailOutboxRepository emailOutboxRepository;
+    private final DailyQuotaService dailyQuotaService;
 
     @Value("${app.brevo.api-key:}")
     private String brevoApiKey;
@@ -79,6 +80,17 @@ public class EmailDeliveryService {
         }
         if ("SENT".equals(job.getStatus()) || "FAILED".equals(job.getStatus())) {
             log.debug("Email job {} already {} - no duplicate send", ref.jobId(), job.getStatus());
+            return;
+        }
+
+        // Hard ceiling on actual Brevo calls: 3 per email/day and 15 globally/day.
+        // A rejected row is settled as FAILED immediately so the publisher does not
+        // keep retrying it, and no Brevo request is ever made.
+        var quota = dailyQuotaService.checkEmail(job.getRecipient());
+        if (!quota.allowed()) {
+            String reason = dailyQuotaService.message(DailyQuotaService.EMAIL, quota);
+            emailOutboxRepository.recordFailure(job.getId(), reason, 1);
+            log.warn("Email job {} skipped due to daily quota: {}", job.getId(), reason);
             return;
         }
 

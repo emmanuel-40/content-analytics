@@ -100,4 +100,54 @@ class RateLimitingServiceTest {
 
         assertThat(service.getRemainingTtl("key")).isEqualTo(42L);
     }
+
+    private void dailyScriptReturns(Long value) {
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
+                anyList(), anyString(), anyString(), anyString()))
+                .thenReturn(value);
+    }
+
+    @Test
+    @DisplayName("daily quota allows a request when both buckets have room")
+    void dailyQuotaAllowed() {
+        dailyScriptReturns(0L);
+
+        var result = service.checkDaily("paystack", "user-1", 2, 20);
+
+        assertThat(result.allowed()).isTrue();
+        assertThat(result.exceededScope()).isNull();
+    }
+
+    @Test
+    @DisplayName("daily quota identifies a user-scoped rejection")
+    void dailyQuotaUserExceeded() {
+        dailyScriptReturns(1L);
+
+        var result = service.checkDaily("brevo-email", "student@example.com", 3, 15);
+
+        assertThat(result.allowed()).isFalse();
+        assertThat(result.exceededScope()).isEqualTo("user");
+        assertThat(result.retryAfterSeconds()).isGreaterThan(0L);
+    }
+
+    @Test
+    @DisplayName("daily quota identifies a global rejection")
+    void dailyQuotaGlobalExceeded() {
+        dailyScriptReturns(2L);
+
+        var result = service.checkDaily("document-analysis", "user-1", 5, 50);
+
+        assertThat(result.allowed()).isFalse();
+        assertThat(result.exceededScope()).isEqualTo("global");
+    }
+
+    @Test
+    @DisplayName("daily quota fails open when Redis is unavailable")
+    void dailyQuotaRedisOutageFailsOpen() {
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
+                anyList(), anyString(), anyString(), anyString()))
+                .thenThrow(new RuntimeException("redis down"));
+
+        assertThat(service.checkDaily("paystack", "user-1", 2, 20).allowed()).isTrue();
+    }
 }

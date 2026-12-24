@@ -27,6 +27,7 @@ import static org.mockito.Mockito.when;
 class EmailDeliveryServiceTest {
 
     @Mock private EmailOutboxRepository emailOutboxRepository;
+    @Mock private DailyQuotaService dailyQuotaService;
 
     @InjectMocks private EmailDeliveryService deliveryService;
 
@@ -59,6 +60,8 @@ class EmailDeliveryServiceTest {
     void failedDeliveryIsRecordedForRetry() {
         EmailOutbox pending = job("PENDING");
         when(emailOutboxRepository.findById(pending.getId())).thenReturn(Optional.of(pending));
+        when(dailyQuotaService.checkEmail(pending.getRecipient()))
+                .thenReturn(RateLimitingService.DailyQuotaResult.permit());
         // No Brevo key in this unit test: delivery fails before any network call.
         ReflectionTestUtils.setField(deliveryService, "brevoApiKey", "");
         ReflectionTestUtils.setField(deliveryService, "maxAttempts", 5);
@@ -70,6 +73,23 @@ class EmailDeliveryServiceTest {
         }
 
         verify(emailOutboxRepository).recordFailure(eq(pending.getId()), anyString(), eq(5));
+        verify(emailOutboxRepository, never()).markSent(any(), any());
+    }
+
+    @Test
+    @DisplayName("daily quota denial settles the row as FAILED without calling Brevo")
+    void quotaDenialStopsBrevoCall() throws Exception {
+        EmailOutbox published = job("PUBLISHED");
+        when(emailOutboxRepository.findById(published.getId())).thenReturn(Optional.of(published));
+        when(dailyQuotaService.checkEmail(published.getRecipient()))
+                .thenReturn(RateLimitingService.DailyQuotaResult.denied("user", 7200));
+        when(dailyQuotaService.message(DailyQuotaService.EMAIL,
+                RateLimitingService.DailyQuotaResult.denied("user", 7200)))
+                .thenReturn("Daily email limit reached.");
+
+        deliveryService.deliver(new EmailQueue.EmailJobRef(published.getId(), published.getDedupeKey()));
+
+        verify(emailOutboxRepository).recordFailure(eq(published.getId()), anyString(), eq(1));
         verify(emailOutboxRepository, never()).markSent(any(), any());
     }
 

@@ -5,6 +5,9 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.List;
 
 /**
@@ -38,6 +41,33 @@ public class RateLimitingService {
             return current
             """, Long.class);
 
+    /**
+     * Atomically consumes one unit from BOTH the per-user and the global daily bucket.
+     * Returns 0 when allowed, 1 when the user bucket is full, 2 when the global bucket
+     * is full. Neither counter is incremented when either limit has been reached, so a
+     * rejected request cannot inflate the other bucket.
+     */
+    private static final DefaultRedisScript<Long> DAILY_QUOTA_SCRIPT = new DefaultRedisScript<>("""
+            local userCount = tonumber(redis.call('GET', KEYS[1]) or '0')
+            local globalCount = tonumber(redis.call('GET', KEYS[2]) or '0')
+            local userMax = tonumber(ARGV[1])
+            local globalMax = tonumber(ARGV[2])
+            local ttl = tonumber(ARGV[3])
+            if userMax > 0 and userCount >= userMax then
+              return 1
+            end
+            if globalMax > 0 and globalCount >= globalMax then
+              return 2
+            end
+            if userMax > 0 and redis.call('INCR', KEYS[1]) == 1 then
+              redis.call('EXPIRE', KEYS[1], ttl)
+            end
+            if globalMax > 0 and redis.call('INCR', KEYS[2]) == 1 then
+              redis.call('EXPIRE', KEYS[2], ttl)
+            end
+            return 0
+            """, Long.class);
+
     private final StringRedisTemplate redis;
 
     public RateLimitingService(StringRedisTemplate redis) {
@@ -46,6 +76,20 @@ public class RateLimitingService {
 
     /** Outcome of one rate-limit check. */
     public record RateLimitResult(boolean allowed, long remaining, long retryAfterSeconds) {
+    }
+
+    /**
+     * Outcome of one daily quota check. {@code exceededScope} is {@code "user"},
+     * {@code "global"}, or {@code null} when allowed.
+     */
+    public record DailyQuotaResult(boolean allowed, String exceededScope, long retryAfterSeconds) {
+        public static DailyQuotaResult permit() {
+            return new DailyQuotaResult(true, null, 0L);
+        }
+
+        public static DailyQuotaResult denied(String exceededScope, long retryAfterSeconds) {
+            return new DailyQuotaResult(false, exceededScope, Math.max(1L, retryAfterSeconds));
+        }
     }
 
     /**
@@ -88,5 +132,71 @@ public class RateLimitingService {
             log.warn("Could not read rate-limit TTL for key {}: {}", key, e.getMessage());
             return -1L;
         }
+    }
+
+    /**
+     * Atomically consumes one unit from the per-user and global daily buckets.
+     * Both buckets expire at midnight UTC, so the reset is predictable.
+     */
+    public DailyQuotaResult checkDaily(String feature, String userKey, int userMax, int globalMax) {
+        String userRedisKey = dailyKey(feature, "user:" + userKey);
+        String globalRedisKey = dailyKey(feature, "global");
+        long ttl = secondsUntilUtcMidnight();
+        try {
+            Long outcome = redis.execute(DAILY_QUOTA_SCRIPT,
+                    List.of(userRedisKey, globalRedisKey),
+                    String.valueOf(Math.max(0, userMax)),
+                    String.valueOf(Math.max(0, globalMax)),
+                    String.valueOf(ttl));
+            long code = outcome == null ? 0L : outcome;
+            if (code == 1L) {
+                return DailyQuotaResult.denied("user", ttl);
+            }
+            if (code == 2L) {
+                return DailyQuotaResult.denied("global", ttl);
+            }
+            return DailyQuotaResult.permit();
+        } catch (RuntimeException e) {
+            log.warn("Daily quota store unavailable for {} - allowing request: {}", feature, e.getMessage());
+            return DailyQuotaResult.permit();
+        }
+    }
+
+    /**
+     * Read-only version of {@link #checkDaily} used to show a friendly 429 before doing
+     * work, without consuming a quota unit twice (e.g. when an email is deduplicated).
+     */
+    public DailyQuotaResult peekDaily(String feature, String userKey, int userMax, int globalMax) {
+        long ttl = secondsUntilUtcMidnight();
+        try {
+            long userCount = readCount(dailyKey(feature, "user:" + userKey));
+            long globalCount = readCount(dailyKey(feature, "global"));
+            if (userMax > 0 && userCount >= userMax) {
+                return DailyQuotaResult.denied("user", ttl);
+            }
+            if (globalMax > 0 && globalCount >= globalMax) {
+                return DailyQuotaResult.denied("global", ttl);
+            }
+            return DailyQuotaResult.permit();
+        } catch (RuntimeException e) {
+            log.warn("Daily quota peek unavailable for {} - allowing request: {}", feature, e.getMessage());
+            return DailyQuotaResult.permit();
+        }
+    }
+
+    private long readCount(String redisKey) {
+        String value = redis.opsForValue().get(redisKey);
+        return value == null ? 0L : Long.parseLong(value);
+    }
+
+    private String dailyKey(String feature, String scope) {
+        return RATE_LIMIT_PREFIX + "daily:" + feature + ":" + scope;
+    }
+
+    /** Seconds remaining until the next UTC midnight (minimum 1). */
+    private long secondsUntilUtcMidnight() {
+        long nextMidnight = ZonedDateTime.now(ZoneOffset.UTC).toLocalDate()
+                .plusDays(1).atStartOfDay(ZoneOffset.UTC).toEpochSecond();
+        return Math.max(1L, nextMidnight - Instant.now().getEpochSecond());
     }
 }

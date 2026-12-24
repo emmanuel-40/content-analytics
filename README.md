@@ -352,6 +352,25 @@ flowchart TD
 
 ---
 
+## Rate limits and daily quotas
+
+All counters live in Redis (`RateLimitingService` + `DailyQuotaService`) and are updated with atomic Lua scripts, so multiple instances share the same budget. Daily buckets reset at midnight UTC. Exceeded limits return HTTP `429` with `Retry-After` and a friendly `message` / `error` body.
+
+| Scope | Limit | Where enforced |
+|---|---|---|
+| Any `/api/**` request per IP | 30 requests / 60 seconds (`app.rate-limit.general`) | `RateLimitingInterceptor` stops rapid button-mashing on every endpoint; `/api/health/**`, `/api/payments/webhook`, and CORS `OPTIONS` are exempt |
+| Login / register per IP | 5 / 15 minutes and 3 / 15 minutes | Interceptor + `@RateLimited` + `LoginAttemptService` lockout |
+| Brevo emails per recipient | 3 / day | `EmailDeliveryService` (hard cap on actual Brevo calls) + early 429 peek on register, resend verification, forgot password |
+| Brevo emails globally | 15 / day | Same atomic daily check |
+| Paystack checkout per user | 2 / day | `PaymentController.initialize` before a PENDING row is created |
+| Paystack checkout globally | 20 / day | Same atomic daily check |
+| Document analysis per user | 5 / day | `DocumentController.uploadDocument` and `retryProcessing` |
+| Document analysis globally | 50 / day | Same atomic daily check |
+
+Overrides are available via environment variables: `BREVO_EMAIL_DAILY_PER_USER`, `BREVO_EMAIL_DAILY_GLOBAL`, `PAYSTACK_DAILY_PER_USER`, `PAYSTACK_DAILY_GLOBAL`, `DOCUMENT_ANALYSIS_DAILY_PER_USER`, `DOCUMENT_ANALYSIS_DAILY_GLOBAL`. Redis outages fail open; PostgreSQL row locks, unique indexes, and tier credits remain the authoritative safety boundary.
+
+---
+
 ## API overview
 
 Base path `/api`. Auth cookies are HttpOnly; CSRF via `GET /api/auth/csrf`.

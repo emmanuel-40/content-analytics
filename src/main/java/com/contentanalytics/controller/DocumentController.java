@@ -1,6 +1,7 @@
 package com.contentanalytics.controller;
 
 import com.contentanalytics.dto.*;
+import com.contentanalytics.service.DailyQuotaService;
 import com.contentanalytics.service.DocumentService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -26,6 +27,7 @@ import java.util.UUID;
 public class DocumentController {
 
     private final DocumentService documentService;
+    private final DailyQuotaService dailyQuotaService;
 
     /**
      * POST /api/documents/upload
@@ -45,6 +47,11 @@ public class DocumentController {
         // Get authenticated user
         UUID userId = getCurrentUserId();
         log.info("Document upload request from user: {}", userId);
+
+        var quota = dailyQuotaService.checkDocument(userId);
+        if (!quota.allowed()) {
+            return dailyQuotaService.denyResponse(DailyQuotaService.DOCUMENT, quota);
+        }
 
         // Create request DTO
         DocumentUploadRequestDto request = new DocumentUploadRequestDto(file, description);
@@ -305,6 +312,11 @@ public class DocumentController {
     public ResponseEntity<ApiResponse> retryProcessing(@PathVariable UUID documentId) {
         UUID userId = getCurrentUserId();
         log.info("Retry processing request for document: {} from user: {}", documentId, userId);
+
+        var quota = dailyQuotaService.checkDocument(userId);
+        if (!quota.allowed()) {
+            return dailyQuotaService.denyResponse(DailyQuotaService.DOCUMENT, quota);
+        }
 
         try {
             documentService.retryFailedDocument(documentId, userId);

@@ -7,6 +7,7 @@ import com.contentanalytics.dto.InitializePaymentResponseDto;
 import com.contentanalytics.dto.PaymentTransactionDto;
 import com.contentanalytics.entity.PaymentStatus;
 import com.contentanalytics.entity.PaymentTransaction;
+import com.contentanalytics.service.DailyQuotaService;
 import com.contentanalytics.service.payment.PaymentService;
 import com.contentanalytics.service.payment.PaystackProvider;
 import com.contentanalytics.util.SecurityUtil;
@@ -38,6 +39,7 @@ import java.util.UUID;
 public class PaymentController {
 
     private final PaymentService paymentService;
+    private final DailyQuotaService dailyQuotaService;
     private final PaystackProvider paystackProvider;
     private final SecurityUtil securityUtil;
 
@@ -54,6 +56,11 @@ public class PaymentController {
     public ResponseEntity<InitializePaymentResponseDto> initialize(
             @Valid @RequestBody InitializePaymentRequestDto request) {
         UUID userId = securityUtil.getCurrentUserId();
+
+        var quota = dailyQuotaService.checkPayment(userId);
+        if (!quota.allowed()) {
+            return dailyQuotaService.denyResponse(DailyQuotaService.PAYMENT, quota);
+        }
 
         PaymentTransaction tx = paymentService.initializeCheckout(userId, request.getCredits());
 

@@ -1,4 +1,4 @@
-# Content Analytics Backend - multi-stage build
+﻿# Content Analytics Backend - multi-stage build
 #
 #   Stage 1 (build)  : Maven + JDK 21 compiles the code and packages a fat jar.
 #   Stage 2 (runtime): slim JRE 21 runs only the jar - no Maven, no source, no
@@ -58,7 +58,7 @@ VOLUME ["/data"]
 # - Metaspace is capped generously (Spring Boot 4 + Hibernate 7 load many classes at startup);
 #   96m was too small and caused "OutOfMemoryError: Metaspace" during boot.
 # - ExitOnOutOfMemoryError makes a true heap OOM fail fast (Render restarts cleanly).
-ENV JAVA_OPTS="-XX:MaxRAMPercentage=45 -XX:InitialRAMPercentage=20 -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=48m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp"
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=40 -XX:InitialRAMPercentage=20 -XX:MaxMetaspaceSize=192m -XX:ReservedCodeCacheSize=48m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp"
 
 EXPOSE 8080
 
@@ -67,3 +67,5 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=40s --retries=3 \
     CMD curl -fsS http://localhost:8080/actuator/health/liveness || exit 1
 
 ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS -jar /app/app.jar"]
+
+

@@ -19,10 +19,10 @@ import java.util.List;
  * the "first" caller. Rejected requests decrement the counter again so an
  * attacker cannot inflate it without bound.
  *
- * Redis failures are fail-closed for quota/rate checks: if Redis is unavailable
- * the request is denied with a retry hint, so limits cannot be bypassed during
- * an outage. Business-level protections (DB locks, webhook HMAC, unique indexes)
- * remain the real safety boundary for correctness.
+ * Redis failures fall back to in-process counters (per running instance) so
+ * limits are still enforced during Redis outages without failing open. Counters
+ * reset on restart and are not shared across instances. Business-level protections
+ * (DB locks, webhook HMAC, unique indexes) remain the real safety boundary.
  */
 @Service
 @Slf4j
@@ -70,9 +70,27 @@ public class RateLimitingService {
             """, Long.class);
 
     private final StringRedisTemplate redis;
+    private final java.util.concurrent.ConcurrentHashMap<String, long[]> localCounters = new java.util.concurrent.ConcurrentHashMap<>();
 
     public RateLimitingService(StringRedisTemplate redis) {
         this.redis = redis;
+    }
+
+    private synchronized long[] localConsume(String key, int maxRequests, long windowSeconds) {
+        long now = Instant.now().getEpochSecond();
+        long[] entry = localCounters.get(key); // [count, expiresAtEpochSec]
+        if (entry == null || entry[1] <= now) {
+            entry = new long[]{1L, now + Math.max(1L, windowSeconds)};
+            localCounters.put(key, entry);
+            return new long[]{1L, 1L, Math.max(0L, maxRequests - 1L), Math.max(1L, windowSeconds)};
+        }
+        if (entry[0] >= maxRequests) {
+            long retryAfter = Math.max(1L, entry[1] - now);
+            return new long[]{0L, entry[0], 0L, retryAfter};
+        }
+        entry[0] = entry[0] + 1L;
+        long remaining = Math.max(0L, (long) maxRequests - entry[0]);
+        return new long[]{1L, entry[0], remaining, 0L};
     }
 
     /** Outcome of one rate-limit check. */
@@ -110,8 +128,10 @@ public class RateLimitingService {
             }
             return new RateLimitResult(allowed, remaining, retryAfter);
         } catch (RuntimeException e) {
-            log.warn("Rate-limit store unavailable for key {} - denying request (fail-closed): {}", key, e.getMessage());
-            return new RateLimitResult(false, 0L, Math.max(1L, windowSeconds));
+            log.warn("Rate-limit store unavailable for key {} - using in-process fallback: {}", key, e.getMessage());
+            long[] local = localConsume("window:" + key, maxRequests, windowSeconds);
+            boolean allowed = local[0] == 1L;
+            return new RateLimitResult(allowed, local[2], local[3]);
         }
     }
 
@@ -158,8 +178,17 @@ public class RateLimitingService {
             }
             return DailyQuotaResult.permit();
         } catch (RuntimeException e) {
-            log.warn("Daily quota store unavailable for {} - denying request (fail-closed): {}", feature, e.getMessage());
-            return DailyQuotaResult.denied("global", secondsUntilUtcMidnight());
+            log.warn("Daily quota store unavailable for {} - using in-process fallback: {}", feature, e.getMessage());
+            long fallbackTtl = secondsUntilUtcMidnight();
+            if (userMax > 0) {
+                long[] u = localConsume("daily:" + feature + ":user:" + userKey, userMax, fallbackTtl);
+                if (u[0] == 0L) return DailyQuotaResult.denied("user", fallbackTtl);
+            }
+            if (globalMax > 0) {
+                long[] g = localConsume("daily:" + feature + ":global", globalMax, fallbackTtl);
+                if (g[0] == 0L) return DailyQuotaResult.denied("global", fallbackTtl);
+            }
+            return DailyQuotaResult.permit();
         }
     }
 
@@ -180,8 +209,8 @@ public class RateLimitingService {
             }
             return DailyQuotaResult.permit();
         } catch (RuntimeException e) {
-            log.warn("Daily quota peek unavailable for {} - denying request (fail-closed): {}", feature, e.getMessage());
-            return DailyQuotaResult.denied("global", secondsUntilUtcMidnight());
+            log.warn("Daily quota peek unavailable for {} - allowing peek (fallback): {}", feature, e.getMessage());
+            return DailyQuotaResult.permit();
         }
     }
 

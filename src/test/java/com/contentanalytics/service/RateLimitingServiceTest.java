@@ -75,14 +75,19 @@ class RateLimitingServiceTest {
     }
 
     @Test
-    @DisplayName("Redis outage fails open instead of blocking all traffic")
-    void redisOutageFailsOpen() {
+    @DisplayName("Redis outage falls back to in-process limit (no bypass)")
+    void redisOutageFallsBackToInMemory() {
         redisUnavailable();
 
         RateLimitingService.RateLimitResult result = service.check("key", 5, 60);
-
         assertThat(result.allowed()).isTrue();
-        assertThat(result.remaining()).isEqualTo(5L);
+        assertThat(result.remaining()).isEqualTo(4L);
+
+        // Still enforces the limit in-process.
+        for (int i = 0; i < 4; i++) {
+            service.check("key", 5, 60);
+        }
+        assertThat(service.check("key", 5, 60).allowed()).isFalse();
     }
 
     @Test
@@ -142,12 +147,14 @@ class RateLimitingServiceTest {
     }
 
     @Test
-    @DisplayName("daily quota fails open when Redis is unavailable")
-    void dailyQuotaRedisOutageFailsOpen() {
+    @DisplayName("daily quota falls back to in-process limit when Redis is unavailable")
+    void dailyQuotaRedisOutageFallsBackToInMemory() {
         when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
                 anyList(), anyString(), anyString(), anyString()))
                 .thenThrow(new RuntimeException("redis down"));
 
         assertThat(service.checkDaily("paystack", "user-1", 2, 20).allowed()).isTrue();
+        assertThat(service.checkDaily("paystack", "user-1", 2, 20).allowed()).isTrue();
+        assertThat(service.checkDaily("paystack", "user-1", 2, 20).allowed()).isFalse();
     }
 }

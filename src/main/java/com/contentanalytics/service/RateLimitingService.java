@@ -19,9 +19,10 @@ import java.util.List;
  * the "first" caller. Rejected requests decrement the counter again so an
  * attacker cannot inflate it without bound.
  *
- * Redis is treated as best-effort infrastructure: if it is unavailable the
- * request is allowed and a warning is logged. Business-level protections
- * (DB locks, webhook HMAC, unique indexes) are the real safety boundary.
+ * Redis failures are fail-closed for quota/rate checks: if Redis is unavailable
+ * the request is denied with a retry hint, so limits cannot be bypassed during
+ * an outage. Business-level protections (DB locks, webhook HMAC, unique indexes)
+ * remain the real safety boundary for correctness.
  */
 @Service
 @Slf4j
@@ -109,8 +110,8 @@ public class RateLimitingService {
             }
             return new RateLimitResult(allowed, remaining, retryAfter);
         } catch (RuntimeException e) {
-            log.warn("Rate-limit store unavailable for key {} - allowing request: {}", key, e.getMessage());
-            return new RateLimitResult(true, maxRequests, 0L);
+            log.warn("Rate-limit store unavailable for key {} - denying request (fail-closed): {}", key, e.getMessage());
+            return new RateLimitResult(false, 0L, Math.max(1L, windowSeconds));
         }
     }
 
@@ -157,8 +158,8 @@ public class RateLimitingService {
             }
             return DailyQuotaResult.permit();
         } catch (RuntimeException e) {
-            log.warn("Daily quota store unavailable for {} - allowing request: {}", feature, e.getMessage());
-            return DailyQuotaResult.permit();
+            log.warn("Daily quota store unavailable for {} - denying request (fail-closed): {}", feature, e.getMessage());
+            return DailyQuotaResult.denied("global", secondsUntilUtcMidnight());
         }
     }
 
@@ -179,8 +180,8 @@ public class RateLimitingService {
             }
             return DailyQuotaResult.permit();
         } catch (RuntimeException e) {
-            log.warn("Daily quota peek unavailable for {} - allowing request: {}", feature, e.getMessage());
-            return DailyQuotaResult.permit();
+            log.warn("Daily quota peek unavailable for {} - denying request (fail-closed): {}", feature, e.getMessage());
+            return DailyQuotaResult.denied("global", secondsUntilUtcMidnight());
         }
     }
 

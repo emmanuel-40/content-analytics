@@ -3,7 +3,7 @@
 Thanks for taking an interest in this project.
 
 ## License and permissions
-This repository is **proprietary software** — see [LICENSE](../LICENSE). You may view it for personal evaluation and portfolio review only. Copying, modifying, redistributing, or using this software in any form requires prior written permission from the copyright holder.
+This repository is **proprietary software** (see [LICENSE](../LICENSE)). You may view it for personal evaluation and portfolio review only. Copying, modifying, redistributing, or using this software in any form requires prior written permission from the copyright holder.
 
 ## What is welcome
 - **Bug reports** and reproducible issues (use the bug report template).

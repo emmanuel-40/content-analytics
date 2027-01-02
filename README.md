@@ -1,8 +1,8 @@
-# Content Analytics — Backend
+# Content Analytics - Backend
 
 ## What this project is
 
-**Content Analytics** is a freemium SaaS for people who work with documents —
+**Content Analytics** is a freemium SaaS for people who work with documents:
 writers, researchers, and small teams who need more than a file store. Users
 upload PDFs and Office docs, get structured AI analysis (summary, key topics,
 sentiment), and track usage against a monthly credit allowance they can top up.
@@ -13,12 +13,12 @@ to this API over HTTPS (cookies + CSRF) and receives live job progress over
 WebSocket.
 
 In short: authenticate → upload → analyse (async, credit-gated) → pay for more
-credits when the free tier runs out — with credits granted only after a
+credits when the free tier runs out, with credits granted only after a
 server-side Paystack verification, never from a browser callback alone.
 
 > **Frontend:** separate repository.
 > <!-- FRONTEND-REPO-PLACEHOLDER: replace the URL below with the real repo when created. -->
-> **Frontend repo:** `https://github.com/<org-or-user>/<frontend-repo>` _(placeholder — update when the repo exists)_
+> **Frontend repo:** `https://github.com/<org-or-user>/<frontend-repo>` _(placeholder: update when the repo exists)_
 >
 > Backend ↔ frontend contracts:
 > - `NEXT_PUBLIC_API_URL` → this API origin
@@ -206,8 +206,8 @@ Multi-stage image (Maven/JDK 21 build → slim JRE 21, unprivileged user, health
 |---|---|
 | `docker compose -f docker-compose.app.yml up --build` | `docker compose up --build` |
 
-- **`docker-compose.app.yml`** — app only; reaches host services via `host.docker.internal`.
-- **`docker-compose.yml`** — app + Postgres + Redis + RabbitMQ (avoid if host ports are taken).
+- **`docker-compose.app.yml`**: app only; reaches host services via `host.docker.internal`.
+- **`docker-compose.yml`**: app + Postgres + Redis + RabbitMQ (avoid if host ports are taken).
 
 API on `http://localhost:8080`. Uploads persist in a named `uploads` volume.
 
@@ -314,7 +314,7 @@ The shipped default is NGN: 10 → 200_000 (â‚¦2,000), 50 → 800_000 (â‚
 USD on the account to use the USD list: 200 ($2.00), 800 ($8.00), 1_600
 ($16.00).
 
-Admin-only `POST /api/subscription/purchase-credits` seeds balances for demos/tests — not the real money path.
+Admin-only `POST /api/subscription/purchase-credits` seeds balances for demos/tests, not the real money path.
 
 ---
 
@@ -342,7 +342,7 @@ How money and credits stay consistent under load:
 flowchart TD
   A[consumeCredits] --> L[findByUserIdForUpdate]
   L --> R{period expired?}
-  R -->|yes| Roll[rollPeriod — purchased credits kept]
+  R -->|yes| Roll[rollPeriod: purchased credits kept]
   R -->|no| Bal[Check availableCredits]
   Roll --> Bal
   Bal -->|insufficient| Err[InsufficientCreditsException]
@@ -509,17 +509,17 @@ JWT expiry and billing periods.
 
 Coverage highlights:
 
-- **Google** — find/link/create, sub-mismatch refusal, providers flag, failure reasons
+- **Google**: find/link/create, sub-mismatch refusal, providers flag, failure reasons
 - **Payments** - signature, amount/currency mismatch, duplicate webhook, missed-webhook reconciler, stale-row aging, late settlement
-- **JWT** — round-trip, expiry boundary, wrong signature
-- **Credits** — available balance, period rollover preserving purchased credits
-- **Storage / AI / rate limit** — unit + integration slices
+- **JWT**: round-trip, expiry boundary, wrong signature
+- **Credits**: available balance, period rollover preserving purchased credits
+- **Storage / AI / rate limit**: unit + integration slices
 
 ---
 
 ## Continuous integration
 
-GitHub Actions: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) — build + test on push/PR.
+GitHub Actions: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) builds and tests on push/PR.
 
 ---
 
